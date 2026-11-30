@@ -103,6 +103,9 @@ const loadStaff = async () => { S.staff = await q(sb.from('profiles').select('id
 const loadStudents = () => q(sb.from('profiles').select('id,full_name,username,phone,school,grade,status,specialist_id').eq('role', 'student').neq('status', 'pending').order('full_name'));
 const loadSubsMeta = (sid) => { let x = sb.from('submissions').select('id,student_id,week_id,kind,status,score,created_at,reviewed_by,reviewed_at,self_rating').neq('status', 'draft'); if (sid) x = x.eq('student_id', sid); return q(x.range(0, 9999)); };
 const loadAtt = (sid) => { let x = sb.from('attendance').select('week_id,student_id,status,marked_at,early,points,checkout_at,leave_penalty'); if (sid) x = x.eq('student_id', sid); return q(x.range(0, 9999)); };
+const OTHER = 'أخرى';
+const schoolList = (extra = []) => { const set = new Set(); [...C.SCHOOLS, ...extra].forEach(x => { x = String(x || '').trim(); if (x && x !== OTHER) set.add(x); }); return [...set].sort((a, b) => a.localeCompare(b, 'ar')); };
+const schoolOpts = (cur, extra = []) => { const l = schoolList(extra.concat(cur ? [cur] : [])); return `<option value="">— اختر المدرسة —</option>` + l.map(x => `<option ${x === cur ? 'selected' : ''}>${h(x)}</option>`).join('') + `<option value="${OTHER}">${OTHER} (اكتب اسم المدرسة)…</option>`; };
 const isStaff = () => S.me && (S.me.role === 'specialist' || S.me.role === 'admin');
 const staffName = id => (S.staff.find(s => s.id === id) || {}).full_name || '';
 const normAr = t => String(t || '').replace(/[ً-ْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -879,13 +882,87 @@ async function renderStudentAsStaff(sid, wid) {
 }
 
 /* ---------- التقارير ---------- */
-const REP_TABS = [['week', '🗓️ التقرير الأسبوعي'], ['period', '📈 تقرير الفترة'], ['practices', '📋 تقرير الممارسات']];
+const REP_TABS = [['week', '🗓️ التقرير الأسبوعي'], ['period', '📈 تقرير الفترة'], ['practices', '📋 تقرير الممارسات'], ['school', '🏫 تقرير المدرسة']];
 const repTabs = () => `<div class="rep-tabs no-print" role="tablist">${REP_TABS.map(([k, t]) => `<button role="tab" aria-selected="${S.repTab === k}" class="${S.repTab === k ? 'on' : ''}" data-act="rep-tab" data-t="${k}">${t}</button>`).join('')}</div>`;
 async function renderReports() {
   S.repTab = S.repTab || 'week';
   if (S.repTab === 'practices') return renderPracticeReport();
   if (S.repTab === 'week') return renderWeeklyReport();
+  if (S.repTab === 'school') return renderSchoolReport();
   return renderPeriodReport();
+}
+const schoolKey = s => { const v = String(s.school || '').trim(); return !v ? 'غير محددة' : v === OTHER ? 'أخرى (لم يُكتب اسمها)' : v; };
+async function renderSchoolReport() {
+  const main = shell('reports');
+  try {
+    const d = await staffData();
+    const startedW = d.weeks.filter(started);
+    PG.from = PG.from || 1; PG.to = PG.to || (startedW.length ? startedW[startedW.length - 1].id : 1);
+    const range = d.weeks.filter(w => w.id >= PG.from && w.id <= PG.to);
+    const dueN = range.filter(practicesDue).length;
+    const active = d.list.filter(s => s.status === 'active');
+    const stat = list => {
+      const rows = list.map(s => ({ s, pr: progress(s.id, range, d.ix), all: progress(s.id, d.weeks, d.ix) }));
+      const pres = rows.reduce((a, r) => a + r.pr.presents, 0), abs = rows.reduce((a, r) => a + r.pr.absences, 0);
+      const sub = rows.reduce((a, r) => a + r.pr.submitted, 0), ok = rows.reduce((a, r) => a + r.pr.approved, 0);
+      const tot = rows.reduce((a, r) => a + r.pr.total, 0);
+      return { rows, pres, abs, sub, ok, expected: list.length * KINDS.length * dueN, avg: list.length ? tot / list.length : 0, flags: rows.filter(r => r.all.flag !== 'ok').length };
+    };
+    const groups = {}; active.forEach(s => (groups[schoolKey(s)] = groups[schoolKey(s)] || []).push(s));
+    const names = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length || a.localeCompare(b, 'ar'));
+    if (PG.school && !groups[PG.school]) PG.school = '';
+    const cur = PG.school || '';
+    const opt = c => d.weeks.map(w => `<option value="${w.id}" ${w.id === c ? 'selected' : ''}>الأسبوع ${w.id}</option>`).join('');
+    const rangeTxt = PG.from === PG.to ? `الأسبوع ${PG.from}` : `من الأسبوع ${PG.from} إلى الأسبوع ${PG.to}`;
+    const ctrls = `<label class="no-print">المدرسة <select data-act-change="sr-school" style="min-width:180px"><option value="">🏫 كل المدارس (مقارنة)</option>${names.map(k => `<option value="${h(k)}" ${k === cur ? 'selected' : ''}>${h(k)} (${n(groups[k].length)})</option>`).join('')}</select></label>
+      <label class="no-print">من <select data-act-change="rep-from">${opt(PG.from)}</select></label>
+      <label class="no-print">إلى <select data-act-change="rep-to">${opt(PG.to)}</select></label>
+      ${S.me.role === 'specialist' ? `<span class="no-print">${scopeToggle()}</span>` : ''}
+      <button class="btn ghost sm no-print" data-act="csv">تصدير Excel</button><button class="btn sm no-print" data-act="print">طباعة / PDF</button>`;
+    const brand = title => `<div class="print-only sr-brand"><img src="assets/association-logo.png" alt=""><div class="grow"><b>${h(title)}</b><div class="hint">برنامج ${h(C.PROGRAM_NAME)} — ${h(C.ORG_NAME)} — ${rangeTxt} — صدر في ${fmtDate(new Date().toISOString().slice(0, 10))}</div></div></div>`;
+    const fname = t => `تقرير-${t}-${C.PROGRAM_NAME}-الأسابيع-${PG.from}-${PG.to}`.replace(/\s+/g, '-') + '.csv';
+
+    if (!cur) {
+      const all = names.map(k => ({ k, n: groups[k].length, ...stat(groups[k]) })).sort((a, b) => b.avg - a.avg);
+      PG.csv = () => downloadCSV(fname('المدارس'), [['المدرسة', 'عدد الطلاب', 'نسبة الحضور', 'ممارسات منفّذة', 'المطلوب', 'نسبة التنفيذ', 'مقبولة', 'متوسط النقاط', 'عليهم إنذار'],
+        ...all.map(x => [x.k, x.n, pct(x.pres, x.pres + x.abs) + '%', x.sub, x.expected, pct(x.sub, x.expected) + '%', x.ok, Math.round(x.avg), x.flags])]);
+      main.innerHTML = repTabs() + brand('تقرير المدارس — مقارنة') + `
+      <div class="head"><div class="grow"><h1>تقرير المدرسة</h1><p>${rangeTxt} — عدد المدارس ${n(names.length)}، عدد الطلاب ${n(active.length)}. اختر مدرسة لعرض تقرير طلابها.</p></div>${ctrls}</div>
+      ${names.length ? `<div class="card"><h2>مقارنة المدارس</h2><div class="scroll"><table class="sr-table"><thead><tr><th>المدرسة</th><th>الطلاب</th><th>الحضور</th><th>تنفيذ الممارسات</th><th>متوسط النقاط</th><th>عليهم إنذار</th><th class="no-print"></th></tr></thead><tbody>
+        ${all.map(x => `<tr class="click" data-act="sr-pick" data-k="${h(x.k)}"><td><b>${h(x.k)}</b></td><td class="num">${n(x.n)}</td>
+          <td><div class="sr-m"><span class="meter"><i style="width:${pct(x.pres, x.pres + x.abs)}%"></i></span><b>${x.pres + x.abs ? pct(x.pres, x.pres + x.abs) + '٪' : '—'}</b></div></td>
+          <td><div class="sr-m"><span class="meter"><i class="gold" style="width:${pct(x.sub, x.expected)}%"></i></span><b>${x.expected ? pct(x.sub, x.expected) + '٪' : '—'}</b></div></td>
+          <td class="num">${n(Math.round(x.avg))}</td><td>${x.flags ? `<span class="chip warn">${n(x.flags)}</span>` : '<span class="chip ok">لا يوجد</span>'}</td><td class="no-print"><span class="btn ghost sm">عرض الطلاب ←</span></td></tr>`).join('')}
+      </tbody></table></div></div>` : '<div class="card"><div class="empty">لا يوجد طلاب مفعّلون بعد.</div></div>'}`;
+      return;
+    }
+
+    const st = stat(groups[cur]);
+    const rows = st.rows.sort((a, b) => b.pr.total - a.pr.total);
+    const marked = st.pres + st.abs;
+    PG.csv = () => downloadCSV(fname(cur), [['الترتيب', 'الطالب', 'الصف', 'الجوال', 'الأخصائي', 'الحضور', 'الغياب', 'ممارسات منفّذة', 'مقبولة', 'غير منفّذة', 'النقاط', 'الحالة'],
+      ...rows.map((r, i) => [i + 1, r.s.full_name, r.s.grade || '', r.s.phone || '', staffName(r.s.specialist_id), r.pr.presents, r.pr.absences, r.pr.submitted, r.pr.approved, r.pr.missing, r.pr.total, FLAG[r.all.flag]])]);
+    const perWeek = range.map(w => { const a = groups[cur].map(s => d.ix.at.get(s.id + '|' + w.id)); return { w, p: a.filter(x => x === 'present').length, m: a.filter(Boolean).length }; });
+    const missing = rows.filter(r => r.pr.missing > 0).sort((a, b) => b.pr.missing - a.pr.missing);
+    main.innerHTML = repTabs() + brand('تقرير طلاب ' + cur) + `
+    <div class="head"><div class="grow"><h1>🏫 ${h(cur)}</h1><p>${rangeTxt} — ${n(rows.length)} طالب</p></div>${ctrls}</div>
+    <div class="kpis">
+      <div class="kpi hero"><b>${marked ? pct(st.pres, marked) + '٪' : '—'}</b><span>نسبة الحضور</span></div>
+      <div class="kpi"><b>${n(st.sub)}/${n(st.expected)}</b><span>ممارسات منفّذة من المطلوب</span></div>
+      <div class="kpi"><b>${n(Math.round(st.avg))}</b><span>متوسط نقاط الطالب</span></div>
+      <div class="kpi"><b>${n(st.flags)}</b><span>طلاب عليهم إنذار</span></div>
+    </div>
+    <div class="card"><h2>طلاب المدرسة</h2><div class="scroll"><table class="sr-table"><thead><tr><th>#</th><th>الطالب</th><th>الحضور</th><th>الغياب</th><th>الممارسات</th><th>غير منفّذة</th><th>النقاط</th><th>الحالة</th></tr></thead><tbody>
+      ${rows.map((r, i) => `<tr class="click" data-go="#/student/${r.s.id}"><td class="num">${n(i + 1)}</td><td><b>${h(r.s.full_name)}</b><div class="hint">${h([r.s.grade, staffName(r.s.specialist_id)].filter(Boolean).join(' — '))}</div></td>
+        <td class="num">${n(r.pr.presents)}</td><td class="num">${r.pr.absences ? `<b class="bad-t">${n(r.pr.absences)}</b>` : '0'}</td>
+        <td class="num">${n(r.pr.submitted)}<small class="hint"> / ${n(KINDS.length * dueN)}</small>${r.pr.approved ? `<div class="hint">مقبولة ${n(r.pr.approved)}</div>` : ''}</td>
+        <td class="num">${r.pr.missing ? `<b class="bad-t">${n(r.pr.missing)}</b>` : '0'}</td><td class="num"><b>${n(r.pr.total)}</b></td><td><span class="chip ${r.all.flag}">${FLAG[r.all.flag]}</span></td></tr>`).join('')}
+    </tbody></table></div></div>
+    <div class="grid g2">
+      <div class="card"><h2>الحضور لكل أسبوع</h2><div class="bars">${perWeek.map(x => `<div class="bar-row"><span>الأسبوع ${x.w.id}</span><span class="meter"><i style="width:${pct(x.p, x.m)}%"></i></span><b>${x.m ? n(x.p) + '/' + n(x.m) : '—'}</b></div>`).join('') || '<div class="empty">لا توجد أسابيع.</div>'}</div></div>
+      <div class="card"><h2>لم يكملوا ممارساتهم</h2>${missing.length ? missing.map(r => `<div class="row-line"><div class="grow"><b>${h(r.s.full_name)}</b></div><span class="chip warn">${n(r.pr.missing)} غير منفّذة</span></div>`).join('') : '<div class="empty">جميع الطلاب أكملوا ممارساتهم 👏</div>'}</div>
+    </div>`;
+  } catch (e) { fail(main, e); }
 }
 async function renderPeriodReport() {
   const main = shell('reports');
@@ -1132,7 +1209,8 @@ async function renderUsers() {
           <label class="field"><span>الاسم الرباعي*</span><input type="text" id="nu-name" maxlength="80"></label>
           <label class="field"><span>رقم الجوال</span><input type="tel" id="nu-phone" inputmode="numeric" dir="ltr" maxlength="10" placeholder="05xxxxxxxx"></label>
           <div class="grid g2" id="nu-st">
-            <label class="field"><span>المدرسة</span><select id="nu-school">${C.SCHOOLS.map(x => `<option>${h(x)}</option>`).join('')}</select></label>
+            <label class="field"><span>المدرسة</span><select id="nu-school" data-act-change="nu-school">${schoolOpts(null, all.map(u => u.school))}</select>
+              <input type="text" id="nu-school-o" maxlength="80" placeholder="اكتب اسم المدرسة" style="margin-top:6px;display:none"></label>
             <label class="field"><span>الصف</span><select id="nu-grade">${C.GRADES.map(x => `<option>${h(x)}</option>`).join('')}</select></label>
             <label class="field" style="grid-column:1/-1"><span>الأخصائي</span><select id="nu-spec">${specOpts(null)}</select></label>
           </div>
@@ -1150,22 +1228,29 @@ async function renderUsers() {
     <div class="card"><div class="prac-h"><h2 style="flex:1">الحسابات</h2>
         <select data-act-change="u-tab" style="width:auto"><option value="student" ${PG.tab === 'student' ? 'selected' : ''}>المستفيدون</option><option value="specialist" ${PG.tab === 'specialist' ? 'selected' : ''}>الأخصائيون</option><option value="observer" ${PG.tab === 'observer' ? 'selected' : ''}>الشريك الاستشاري</option><option value="admin" ${PG.tab === 'admin' ? 'selected' : ''}>مديرو النظام</option></select>
         <input type="search" id="u-q" placeholder="ابحث بالاسم أو الهوية" value="${h(PG.term)}" style="max-width:220px"></div>
-      <div class="scroll"><table><thead><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th>${PG.tab === 'student' ? '<th>الأخصائي</th>' : ''}<th>الحالة</th><th>كلمة المرور</th><th></th></tr></thead><tbody id="u-body"></tbody></table></div></div>`;
+      <div class="scroll"><table><thead><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th>${PG.tab === 'student' ? '<th>المدرسة</th><th>الأخصائي</th>' : ''}<th>الحالة</th><th>كلمة المرور</th><th></th></tr></thead><tbody id="u-body"></tbody></table></div></div>`;
     const draw = () => {
       const t = PG.term.trim(), td = digits(t);
       const rows = all.filter(u => u.role === PG.tab && u.status !== 'pending' && (!t || u.full_name.includes(t) || (td && (u.username || '').includes(td))));
-      $('u-body').innerHTML = rows.length ? rows.map(u => `<tr><td><b>${h(u.full_name)}</b>${u.school ? `<div class="hint">${h(u.school)}${u.grade ? ' — ' + h(u.grade) : ''}</div>` : ''}</td>
+      $('u-body').innerHTML = rows.length ? rows.map(u => `<tr><td><b>${h(u.full_name)}</b>${u.grade && u.role === 'student' ? `<div class="hint">${h(u.grade)}</div>` : ''}</td>
         <td dir="ltr" style="text-align:right">${h(u.username || '')}</td><td dir="ltr" style="text-align:right">${h(u.phone || '')}</td>
-        ${PG.tab === 'student' ? `<td><select data-act-change="u-field" data-f="specialist_id" data-id="${u.id}">${specOpts(u.specialist_id)}</select></td>` : ''}
+        ${PG.tab === 'student' ? `<td class="u-school-cell"><select data-act-change="u-school" data-id="${u.id}" style="min-width:125px">${schoolOpts(u.school === OTHER ? null : u.school, all.map(x => x.school))}</select>${u.school === OTHER ? '<div class="hint warn-t">⚠ مسجّلة «أخرى» — اختر المدرسة أو اكتبها</div>' : ''}</td><td><select data-act-change="u-field" data-f="specialist_id" data-id="${u.id}">${specOpts(u.specialist_id)}</select></td>` : ''}
         <td><select data-act-change="u-field" data-f="status" data-id="${u.id}" ${u.id === S.me.id ? 'disabled' : ''}><option value="active" ${u.status === 'active' ? 'selected' : ''}>مفعّل</option><option value="excluded" ${u.status === 'excluded' ? 'selected' : ''}>${u.role === 'student' ? 'مستبعد' : 'موقوف'}</option></select></td>
         <td>${u.must_change_password ? '<span class="chip warn">افتراضية</span>' : '<span class="chip ok">غيّرها</span>'}</td>
         <td style="white-space:nowrap">${u.id === S.me.id ? '' : `<button class="btn ghost sm" data-act="u-reset" data-id="${u.id}">إعادة تعيين</button> <button class="btn no sm" data-act="u-delete" data-id="${u.id}">حذف</button>`}</td></tr>`).join('')
-        : `<tr><td colspan="7" class="empty">لا توجد حسابات.</td></tr>`;
+        : `<tr><td colspan="8" class="empty">لا توجد حسابات.</td></tr>`;
     };
     draw();
     $('u-q').addEventListener('input', e => { PG.term = e.target.value; draw(); });
     PG.draw = draw;
   } catch (e) { fail(main, e); }
+}
+function saveSchool(el, id, v, redraw) {
+  busy(el, async () => {
+    await q(sb.from('profiles').update({ school: v }).eq('id', id));
+    const u = PG.all && PG.all.find(x => x.id === id); if (u) u.school = v;
+    if (redraw || !PG.draw) await renderUsers(); else PG.draw();
+  }, 'حُفظت المدرسة.');
 }
 function armed(b, label) {
   if (b.dataset.armed) return true;
@@ -1865,6 +1950,7 @@ const ACTIONS = {
   'sheet-up': uploadSheet,
   csv: () => PG.csv && PG.csv(),
   'rep-tab': b => { S.repTab = b.dataset.t; renderReports(); },
+  'sr-pick': b => { PG.school = b.dataset.k; renderReports(); },
   'wr-print': async b => { await busy(b, async () => { const imgs = [...document.querySelectorAll('.wr img')]; await Promise.all(imgs.map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 6000); }))); }); window.print(); },
   'pr-view': b => { PG.pv = b.dataset.v; drawPracticeReport($('main')); },
   'pr-copy': async () => { const txt = PG.copy && PG.copy(); if (!txt) return; try { await navigator.clipboard.writeText(txt); toast('نُسخت الأسماء، الصقها في واتساب.'); } catch { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); toast('نُسخت الأسماء، الصقها في واتساب.'); } catch { toast('تعذّر النسخ.', true); } t.remove(); } },
@@ -1879,12 +1965,16 @@ const ACTIONS = {
     if (name.split(/\s+/).length < 2) return toast('اكتب الاسم الكامل.', true);
     if (phone && !/^05\d{8}$/.test(phone)) return toast('رقم الجوال يجب أن يبدأ بـ 05 ويتكون من 10 أرقام.', true);
     const st = role === 'student';
+    let school = val('nu-school');
+    if (st && school === OTHER) { school = val('nu-school-o').trim(); if (!school) { $('nu-school-o').focus(); return toast('اكتب اسم المدرسة.', true); } }
+    school = school || null;
     busy(b, async () => {
       await q(sb.rpc('admin_create_user', { p_national_id: id, p_full_name: name, p_role: role, p_phone: phone || null,
-        p_school: st ? val('nu-school') : null, p_grade: st ? val('nu-grade') : null, p_specialist: st ? (val('nu-spec') || null) : null }));
+        p_school: st ? school : null, p_grade: st ? val('nu-grade') : null, p_specialist: st ? (val('nu-spec') || null) : null }));
       PG.bulk = null; await renderUsers();
     }, `أُنشئ الحساب. اسم الدخول ${id} وكلمة المرور 123456`);
   },
+  'u-school-save': b => { const v = val('us-' + b.dataset.id).trim(); if (!v) return toast('اكتب اسم المدرسة.', true); saveSchool(b, b.dataset.id, v, true); },
   'xl-template': () => xlTemplate(),
   'xl-cancel': () => { PG.preview = null; renderUsers(); },
   'xl-import': b => {
@@ -1961,8 +2051,18 @@ document.addEventListener('change', e => {
   else if (a === 'post-week') { PG.pw = el.value; renderPosts(); }
   else if (a === 'nu-role') { $('nu-st').style.display = el.value === 'student' ? '' : 'none'; }
   else if (a === 'u-tab') { PG.tab = el.value; PG.draw && PG.draw(); renderUsers(); }
+  else if (a === 'sr-school') { PG.school = el.value; renderReports(); }
   else if (a === 'rep-from') { PG.from = +el.value; if (PG.to < PG.from) PG.to = PG.from; renderReports(); }
   else if (a === 'rep-to') { PG.to = +el.value; if (PG.from > PG.to) PG.from = PG.to; renderReports(); }
+  else if (a === 'nu-school') { const o = $('nu-school-o'); o.style.display = el.value === OTHER ? '' : 'none'; if (el.value === OTHER) o.focus(); }
+  else if (a === 'u-school') {
+    const td = el.closest('td'), id = el.dataset.id;
+    if (el.value === OTHER) {
+      td.innerHTML = `<div class="row-mini"><input type="text" id="us-${id}" maxlength="80" placeholder="اسم المدرسة" style="min-width:140px"><button class="btn sm" data-act="u-school-save" data-id="${id}">حفظ</button></div>`;
+      $('us-' + id).focus(); return;
+    }
+    saveSchool(el, id, el.value || null);
+  }
   else if (a === 'u-field') {
     const v = el.value || null;
     busy(el, async () => { await q(sb.from('profiles').update({ [el.dataset.f]: v }).eq('id', el.dataset.id)); const u = PG.all && PG.all.find(x => x.id === el.dataset.id); if (u) u[el.dataset.f] = v; }, 'حُفظ التغيير.');

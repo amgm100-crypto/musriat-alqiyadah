@@ -580,3 +580,14 @@ details.spec>summary b{flex:1}
 .m-bad{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--warn);text-align:center;padding:10px}
 .m-bad b{font-size:.92rem}.m-bad small{color:var(--muted)}
 .ph-bad{display:grid;place-items:center;width:110px;height:110px;border-radius:10px;background:var(--warn-soft);color:var(--warn);font-size:.8rem;text-align:center;padding:6px}
+/* تقرير المدرسة + اختيار المدرسة */
+.bad-t{color:var(--bad)}
+.warn-t{color:var(--warn)}
+.row-mini{display:flex;gap:6px;align-items:center}
+.row-mini input{flex:1}
+.sr-table td{vertical-align:middle}
+.sr-m{display:flex;align-items:center;gap:8px;min-width:140px}
+.sr-m .meter{flex:1}
+.sr-brand{align-items:center;gap:16px;margin-bottom:16px;padding-bottom:12px;border-bottom:2px solid var(--gold,#c9a227)}
+.sr-brand img{height:54px}
+@media print{.sr-table tr{break-inside:avoid}.sr-table thead{display:table-header-group}}
