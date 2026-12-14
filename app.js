@@ -378,15 +378,27 @@ async function studentDashboard(main, student, isSelf) {
   const meetingToday = weeks.find(w => w.meeting_date === todayStr());
   const todayAtt = meetingToday && (att.find(a => a.week_id === meetingToday.id) || {}).status;
   const open = cw && windowOpen(cw);
+  const limited = !!(st && st.limit_submission_window);
+  const todo = isSelf && student.status === 'active' ? pr.perWeek.filter(pw => started(pw.w)).map(pw => {
+    const items = KINDS.map(k => ({ k, s: pw.ws[k.id] })).filter(x => !x.s || x.s.status === 'rejected' || x.s.status === 'draft')
+      .filter(x => !limited || windowOpen(pw.w) || (x.s && x.s.status === 'rejected'));
+    return { pw, items };
+  }).filter(x => x.items.length).reverse() : [];
+  const todoCard = !todo.length ? '' : `<div class="card todo-card"><h2>📤 ممارسات لم ترفعها بعد</h2>
+    <p class="sub">${limited ? 'ارفع ممارساتك قبل انتهاء مدة الرفع (الأحد بعد اللقاء). الممارسة المرفوضة تستطيع إعادة رفعها في أي وقت.' : 'تستطيع رفع ممارسات الأسابيع السابقة في أي وقت. اضغط «ارفعها الآن» بجانب الأسبوع.'}</p>
+    <div class="todo-list">${todo.map(({ pw, items }) => `<div class="todo-row"><div class="grow"><b>الأسبوع ${pw.w.id}${pw.w.title ? ' — ' + h(pw.w.title) : ''}</b>
+      <div class="todo-chips">${items.map(x => `<span class="chip ${x.s && x.s.status === 'rejected' ? 'bad' : x.s ? 'warn' : ''}">${x.k.name}${x.s && x.s.status === 'rejected' ? ' · مرفوضة، أعد رفعها' : x.s ? ' · مسودة لم تُرسل' : ''}</span>`).join('')}</div></div>
+      <a class="btn gold sm" href="${href(pw.w)}">ارفعها الآن</a></div>`).join('')}</div></div>`;
   main.innerHTML = `
   <div ${heroAttr(dayIdx())}><div class="grow"><h1>${isSelf ? 'أهلًا ' + h(student.full_name.split(' ')[0]) : h(student.full_name)}</h1>
     <p>${[student.school, student.grade, student.specialist_id ? 'الأخصائي: ' + staffName(student.specialist_id) : ''].filter(Boolean).map(h).join(' — ')}</p></div>
-    ${isSelf && open ? `<a class="btn gold" href="#/week/${cw.id}">ارفع ممارسات الأسبوع ${cw.id}</a>` : ''}
+    ${isSelf && open ? `<a class="btn gold" href="#/week/${cw.id}">ارفع ممارسات الأسبوع ${cw.id}</a>` : isSelf && todo.length ? `<a class="btn gold" href="${href(todo[0].pw.w)}">ارفع ممارساتك المتبقية</a>` : ''}
     ${!isSelf ? `<a class="btn ghost sm" href="#/students">كل الطلاب</a>` : ''}</div>
   ${isSelf ? pwBanner() : ''}
   ${isSelf && student.status === 'active' ? checkInCard(meetingToday, todayAtt, st) : ''}
   ${isSelf && student.status === 'active' ? surveyCards(weeks, st, fbs) : ''}
   ${student.status === 'excluded' ? `<div class="banner exclude"><b>${isSelf ? 'حسابك' : 'هذا الطالب'} مستبعد من البرنامج</b>لا يمكن رفع ممارسات جديدة.</div>` : flagBanner(pr)}
+  ${todoCard}
   ${isSelf && open && st && st.limit_submission_window ? `<p class="hint" style="margin-top:-6px">رفع ممارسات الأسبوع ${cw.id} متاح حتى يوم الأحد ${fmtDate(todayFmt(windowEnd(cw)))}.</p>` : ''}
   <div class="kpis">
     <div class="kpi hero"><b>${n(pr.total)}</b><span>مجموع الدرجات من ${n(pr.maxSoFar)} حتى الآن</span></div>

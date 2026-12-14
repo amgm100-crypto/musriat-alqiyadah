@@ -591,3 +591,11 @@ details.spec>summary b{flex:1}
 .sr-brand{align-items:center;gap:16px;margin-bottom:16px;padding-bottom:12px;border-bottom:2px solid var(--gold,#c9a227)}
 .sr-brand img{height:54px}
 @media print{.sr-table tr{break-inside:avoid}.sr-table thead{display:table-header-group}}
+/* ممارسات لم تُرفع بعد — لوحة الطالب */
+.todo-card{border-inline-start:4px solid var(--gold,#c9a227)}
+.todo-list{display:grid;gap:10px}
+.todo-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line,#eee)}
+.todo-row:first-child{border-top:0}
+.todo-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.todo-row .btn{flex:none}
+@media(max-width:560px){.todo-row{flex-direction:column;align-items:stretch}.todo-row .btn{text-align:center}}
