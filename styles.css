@@ -654,3 +654,6 @@ details.spec>summary b{flex:1}
 .ap-t th.ap-c,.ap-c{text-align:center}
 .ap-p{color:#1D7A4E;font-weight:700}.ap-a{color:#C62828;font-weight:700}.ap-e{color:#8A5E0C;font-weight:700}.ap-n{color:#8A90A2}
 .ap-sign{display:flex;justify-content:space-between;gap:20px;margin-top:16px;font-size:10.5pt}
+
+.wk.pre{opacity:.55}
+.wk.pre .dots,.wk.pre .wk-score{visibility:hidden}

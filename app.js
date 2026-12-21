@@ -100,7 +100,11 @@ if (C && /^https:\/\//.test(C.SUPABASE_URL) && window.supabase) {
 /* ---------- البيانات ---------- */
 const loadWeeks = async (force) => { if (force || !S.weeks.length) S.weeks = await q(sb.from('weeks').select('*').order('id')); return S.weeks; };
 const loadStaff = async () => { S.staff = await q(sb.from('profiles').select('id,full_name,role').in('role', ['specialist', 'admin']).eq('status', 'active').order('full_name')); return S.staff; };
-const loadStudents = () => q(sb.from('profiles').select('id,full_name,username,phone,school,grade,status,specialist_id').eq('role', 'student').neq('status', 'pending').order('full_name'));
+/* تاريخ الانضمام: لا يُحتسب على الطالب أسبوع لقاؤه قبل انضمامه (إلا إن كان له فيه حضور أو ممارسة) */
+const JOIN = {};
+const regJoin = l => { (l || []).forEach(x => { if (x && x.id) JOIN[x.id] = x.joined_on || null; }); return l; };
+const inWeek = (sid, w, rec) => { const j = JOIN[sid]; return !j || !w || !w.meeting_date || w.meeting_date >= j || !!rec; };
+const loadStudents = () => q(sb.from('profiles').select('id,full_name,username,phone,school,grade,status,specialist_id,joined_on').eq('role', 'student').neq('status', 'pending').order('full_name')).then(regJoin);
 const loadSubsMeta = (sid) => { let x = sb.from('submissions').select('id,student_id,week_id,kind,status,score,created_at,reviewed_by,reviewed_at,self_rating').neq('status', 'draft'); if (sid) x = x.eq('student_id', sid); return q(x.range(0, 9999)); };
 const loadAtt = (sid) => { let x = sb.from('attendance').select('week_id,student_id,status,marked_at,early,points,checkout_at,leave_penalty'); if (sid) x = x.eq('student_id', sid); return q(x.range(0, 9999)); };
 const OTHER = 'أخرى';
@@ -121,11 +125,14 @@ function indexData(subs, att) {
   return { sub, at, atp };
 }
 function progress(sid, weeks, ix) {
-  let total = 0, absences = 0, presents = 0, missing = 0, approved = 0, submitted = 0;
+  let total = 0, absences = 0, presents = 0, missing = 0, approved = 0, submitted = 0, startedWeeks = 0, due = 0;
   const perWeek = weeks.map(w => {
     const a = ix.at.get(sid + '|' + w.id) || null;
     const ws = {}; let score = 0;
     KINDS.forEach(k => { ws[k.id] = ix.sub.get(sid + '|' + w.id + '|' + k.id) || null; });
+    if (!inWeek(sid, w, a || KINDS.some(k => ws[k.id]))) return { w, a, ws, score: 0, pre: true };
+    if (started(w)) startedWeeks++;
+    if (practicesDue(w)) due++;
     if (a === 'present') { score += ix.atp && ix.atp.has(sid + '|' + w.id) ? ix.atp.get(sid + '|' + w.id) : P.attendance; presents++; }
     if (a === 'absent') absences++;
     KINDS.forEach(k => {
@@ -139,8 +146,7 @@ function progress(sid, weeks, ix) {
   });
   const flag = (absences >= R.absenceExclusion || missing >= R.practiceExclusion) ? 'exclude'
     : (absences >= R.absenceWarning || missing >= R.practiceWarning) ? 'warn' : 'ok';
-  const startedWeeks = weeks.filter(started).length;
-  return { perWeek, total, absences, presents, missing, approved, submitted, flag, maxSoFar: startedWeeks * WEEK_MAX, startedWeeks };
+  return { perWeek, total, absences, presents, missing, approved, submitted, flag, maxSoFar: startedWeeks * WEEK_MAX, startedWeeks, due };
 }
 function currentWeek(weeks) {
   return weeks.find(w => weekState(w) === 'current') || [...weeks].reverse().find(started) || weeks[0];
@@ -374,8 +380,8 @@ async function renderProfile() {
 function weekCard(pw, href) {
   const st = weekState(pw.w);
   const dots = KINDS.map(k => { const s = pw.ws[k.id]; return `<span class="dot ${s ? s.status : ''}" title="${h(k.name)}: ${s ? SUB[s.status] : 'لم تُرفع'}">${k.name}</span>`; }).join('');
-  const attChip = pw.a ? `<span class="chip ${pw.a}">${ATT[pw.a]}</span>` : `<span class="chip none">${st === 'upcoming' ? 'لم يبدأ' : 'لم يُسجّل الحضور'}</span>`;
-  return `<a class="wk ${st}" href="${href}">
+  const attChip = pw.pre ? '<span class="chip none">قبل الانضمام — لا يُحتسب</span>' : pw.a ? `<span class="chip ${pw.a}">${ATT[pw.a]}</span>` : `<span class="chip none">${st === 'upcoming' ? 'لم يبدأ' : 'لم يُسجّل الحضور'}</span>`;
+  return `<a class="wk ${st}${pw.pre ? ' pre' : ''}" href="${href}">
     <div class="wk-top"><span class="wk-n">${pw.w.id}</span><div><h3>${h(pw.w.title)}</h3><small>${fmtDate(pw.w.meeting_date)}</small></div></div>
     <div class="wk-comp">${h(pw.w.competency)}${pw.w.note ? ' — ' + h(pw.w.note) : ''}</div>
     <div>${attChip}</div>
@@ -437,6 +443,7 @@ async function studentDashboard(main, student, isSelf) {
   const [weeks, subs, att, st, fbs] = await Promise.all([loadWeeks(), loadSubsMeta(student.id), loadAtt(student.id), isSelf ? loadSettings() : null,
     isSelf ? q(sb.from('feedback').select('type,ref').eq('student_id', student.id)).catch(() => []) : []]);
   if (!S.staff.length) await loadStaff().catch(() => {});
+  regJoin([student]);
   const pr = progress(student.id, weeks, indexData(subs, att));
   const cw = currentWeek(weeks);
   const href = w => isSelf ? `#/week/${w.id}` : `#/student/${student.id}/${w.id}`;
@@ -444,7 +451,7 @@ async function studentDashboard(main, student, isSelf) {
   const todayAtt = meetingToday && (att.find(a => a.week_id === meetingToday.id) || {}).status;
   const open = cw && windowOpen(cw);
   const limited = !!(st && st.limit_submission_window);
-  const todo = isSelf && student.status === 'active' ? pr.perWeek.filter(pw => started(pw.w)).map(pw => {
+  const todo = isSelf && student.status === 'active' ? pr.perWeek.filter(pw => started(pw.w) && !pw.pre).map(pw => {
     const items = KINDS.map(k => ({ k, s: pw.ws[k.id] })).filter(x => !x.s || x.s.status === 'rejected' || x.s.status === 'draft')
       .filter(x => !limited || windowOpen(pw.w) || (x.s && x.s.status === 'rejected'));
     return { pw, items };
@@ -794,7 +801,8 @@ async function renderAttendance(arg) {
       q(sb.from('attendance').select('student_id,status,method,distance_m,marked_at,early,points,checkout_at,leave_penalty').eq('week_id', w.id)),
       q(sb.from('attendance_sheets').select('*').eq('week_id', w.id).order('created_at', { ascending: false }))
     ]);
-    const list = scoped(students).filter(s => s.status === 'active');
+    const marked = new Set(att.map(a => a.student_id));
+    const list = scoped(students).filter(s => s.status === 'active' && inWeek(s.id, w, marked.has(s.id)));
     PG = { w, list, att: Object.fromEntries(att.map(a => [a.student_id, a.status])), meth: Object.fromEntries(att.map(a => [a.student_id, a])), sheets, sel: new Set(), reload: () => renderAttendance(w.id) };
     drawAttendance(main, weeks);
   } catch (e) { fail(main, e); }
@@ -867,31 +875,33 @@ async function attExportData() {
   const has = new Set(att.map(a => a.student_id));
   const list = scoped(students).filter(s => s.status === 'active' || has.has(s.id));
   const ptsOf = a => a && a.status === 'present' ? Math.max(0, (a.points || 30) - (a.leave_penalty || 0)) : 0;
-  const tot = s => { const t = { present: 0, absent: 0, excused: 0, none: 0, pts: 0 };
-    ws.forEach(w => { const a = (byW[w.id] || {})[s.id]; if (a && t[a.status] !== undefined) t[a.status]++; else t.none++; t.pts += ptsOf(a); });
-    t.rate = ws.length ? Math.round(t.present / ws.length * 100) : 0; return t; };
+  const tot = s => { const t = { present: 0, absent: 0, excused: 0, none: 0, pts: 0, n: 0 };
+    ws.forEach(w => { const a = (byW[w.id] || {})[s.id]; if (!inWeek(s.id, w, a)) return; t.n++; if (a && t[a.status] !== undefined) t[a.status]++; else t.none++; t.pts += ptsOf(a); });
+    t.rate = t.n ? Math.round(t.present / t.n * 100) : 0; return t; };
+  const pre = (s, w) => !inWeek(s.id, w, (byW[w.id] || {})[s.id]);
   const scope = S.me.role === 'specialist' && S.onlyMine ? 'طلاب ' + S.me.full_name : 'جميع الطلاب';
-  return { ws, list, byW, ptsOf, tot, scope };
+  return { ws, list, byW, ptsOf, tot, scope, pre };
 }
 const attMethod = a => !a ? '' : a.method === 'self' ? 'حضّر نفسه (الموقع)' : 'الأخصائي / المدير';
 async function exportAttXlsx(btn) {
   await busy(btn, async () => {
     if (!window.XLSX) throw new Error('تعذّر تحميل مكتبة Excel، أعد تحميل الصفحة وحاول مجددًا.');
-    const { ws, list, byW, ptsOf, tot } = await attExportData();
+    const { ws, list, byW, ptsOf, tot, pre } = await attExportData();
     const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
-    const sum = [['م', 'الطالب', 'رقم الهوية', 'المدرسة', 'الصف', 'الأخصائي', ...ws.map(w => `الأسبوع ${w.id}`), 'حضور', 'غياب', 'مستأذن', 'لم يُحضَّر', 'نسبة الحضور', 'درجات الحضور']];
+    const sum = [['م', 'الطالب', 'رقم الهوية', 'المدرسة', 'الصف', 'الأخصائي', 'تاريخ الانضمام', ...ws.map(w => `الأسبوع ${w.id}`), 'حضور', 'غياب', 'مستأذن', 'لم يُحضَّر', 'نسبة الحضور', 'درجات الحضور']];
     list.forEach((s, i) => { const t = tot(s);
-      sum.push([i + 1, s.full_name, s.username || '', s.school || '', s.grade || '', staffName(s.specialist_id), ...ws.map(w => { const a = (byW[w.id] || {})[s.id]; return a ? ATT[a.status] || a.status : '—'; }), t.present, t.absent, t.excused, t.none, t.rate + '%', t.pts]); });
+      sum.push([i + 1, s.full_name, s.username || '', s.school || '', s.grade || '', staffName(s.specialist_id), s.joined_on ? fmtDate(s.joined_on) : '', ...ws.map(w => { const a = (byW[w.id] || {})[s.id]; return pre(s, w) ? 'قبل الانضمام' : a ? ATT[a.status] || a.status : '—'; }), t.present, t.absent, t.excused, t.none, t.rate + '%', t.pts]); });
     const sh = XLSX.utils.aoa_to_sheet(sum);
-    sh['!cols'] = [{ wch: 5 }, { wch: 30 }, { wch: 13 }, { wch: 24 }, { wch: 10 }, { wch: 22 }, ...ws.map(() => ({ wch: 11 })), { wch: 7 }, { wch: 7 }, { wch: 8 }, { wch: 10 }, { wch: 11 }, { wch: 12 }];
+    sh['!cols'] = [{ wch: 5 }, { wch: 30 }, { wch: 13 }, { wch: 24 }, { wch: 10 }, { wch: 22 }, { wch: 14 }, ...ws.map(() => ({ wch: 11 })), { wch: 7 }, { wch: 7 }, { wch: 8 }, { wch: 10 }, { wch: 11 }, { wch: 12 }];
     XLSX.utils.book_append_sheet(wb, sh, 'ملخص كل الأسابيع');
     ws.forEach(w => {
       const m = byW[w.id] || {}, c = { present: 0, absent: 0, excused: 0 };
       const rows = [['م', 'الطالب', 'رقم الهوية', 'المدرسة', 'الصف', 'الحالة', 'وقت الحضور', 'مبكر', 'الدرجة', 'وقت الانصراف', 'خصم الانصراف', 'طريقة التحضير']];
-      list.forEach((s, i) => { const a = m[s.id], pres = a && a.status === 'present'; if (a && c[a.status] !== undefined) c[a.status]++;
+      list.filter(s => !pre(s, w)).forEach((s, i) => { const a = m[s.id], pres = a && a.status === 'present'; if (a && c[a.status] !== undefined) c[a.status]++;
         rows.push([i + 1, s.full_name, s.username || '', s.school || '', s.grade || '', a ? ATT[a.status] || a.status : 'لم يُحضَّر',
           pres && a.marked_at ? fmtTime(a.marked_at) : '', pres && a.early ? 'نعم' : '', pres ? ptsOf(a) : '', pres && a.checkout_at ? fmtTime(a.checkout_at) : '', pres && a.leave_penalty ? -a.leave_penalty : '', attMethod(a)]); });
-      rows.push([], ['', `الأسبوع ${w.id} — ${w.title || ''} — ${fmtDate(w.meeting_date)}`], ['', `حاضر: ${c.present}`, `غائب: ${c.absent}`, `مستأذن: ${c.excused}`, `لم يُحضَّر: ${list.length - c.present - c.absent - c.excused}`]);
+      const nw = list.filter(s => !pre(s, w)).length;
+      rows.push([], ['', `الأسبوع ${w.id} — ${w.title || ''} — ${fmtDate(w.meeting_date)}`], ['', `حاضر: ${c.present}`, `غائب: ${c.absent}`, `مستأذن: ${c.excused}`, `لم يُحضَّر: ${nw - c.present - c.absent - c.excused}`]);
       const x = XLSX.utils.aoa_to_sheet(rows);
       x['!cols'] = [{ wch: 5 }, { wch: 30 }, { wch: 13 }, { wch: 24 }, { wch: 10 }, { wch: 11 }, { wch: 11 }, { wch: 6 }, { wch: 7 }, { wch: 12 }, { wch: 12 }, { wch: 20 }];
       XLSX.utils.book_append_sheet(wb, x, `الأسبوع ${w.id}`);
@@ -902,20 +912,20 @@ async function exportAttXlsx(btn) {
 async function printAttAll(btn) {
   let html = '';
   await busy(btn, async () => {
-    const { ws, list, byW, ptsOf, tot, scope } = await attExportData();
-    const mark = a => !a ? '<span class="ap-n">—</span>' : a.status === 'present' ? '<span class="ap-p">✓</span>' : a.status === 'absent' ? '<span class="ap-a">غ</span>' : '<span class="ap-e">م</span>';
+    const { ws, list, byW, ptsOf, tot, scope, pre } = await attExportData();
+    const mark = (a, s, w) => pre(s, w) ? '<span class="ap-n">·</span>' : !a ? '<span class="ap-n">—</span>' : a.status === 'present' ? '<span class="ap-p">✓</span>' : a.status === 'absent' ? '<span class="ap-a">غ</span>' : '<span class="ap-e">م</span>';
     const head = (t, sub) => `<div class="ap-head"><img src="assets/program-logo-color.png" alt=""><div class="grow"><h2>${h(t)}</h2><p>${h(sub)}</p></div><img src="assets/association-logo.png" alt=""></div>`;
     const made = `${scope} · ${n(list.length)} طالب · صدر في ${fmtDate(todayStr())}`;
     html = `<section class="ap-page ap-land">${head('كشوف الحضور — ملخص كل الأسابيع', made)}
-      <p class="ap-leg"><span class="ap-p">✓</span> حاضر · <span class="ap-a">غ</span> غائب · <span class="ap-e">م</span> مستأذن · <span class="ap-n">—</span> لم يُحضَّر</p>
+      <p class="ap-leg"><span class="ap-p">✓</span> حاضر · <span class="ap-a">غ</span> غائب · <span class="ap-e">م</span> مستأذن · <span class="ap-n">—</span> لم يُحضَّر · <span class="ap-n">·</span> قبل انضمام الطالب (لا يُحتسب)</p>
       <table class="ap-t"><thead><tr><th>م</th><th>الطالب</th><th>المدرسة</th>${ws.map(w => `<th class="ap-c">أ${w.id}</th>`).join('')}<th class="ap-c">حضور</th><th class="ap-c">غياب</th><th class="ap-c">نسبة</th><th class="ap-c">الدرجات</th></tr></thead><tbody>
-      ${list.map((s, i) => { const t = tot(s); return `<tr><td class="ap-c">${n(i + 1)}</td><td><b>${h(s.full_name)}</b></td><td>${h(s.school || '')}</td>${ws.map(w => `<td class="ap-c">${mark((byW[w.id] || {})[s.id])}</td>`).join('')}<td class="ap-c">${n(t.present)}</td><td class="ap-c">${n(t.absent)}</td><td class="ap-c">${n(t.rate)}%</td><td class="ap-c">${n(t.pts)}</td></tr>`; }).join('')}
+      ${list.map((s, i) => { const t = tot(s); return `<tr><td class="ap-c">${n(i + 1)}</td><td><b>${h(s.full_name)}</b></td><td>${h(s.school || '')}</td>${ws.map(w => `<td class="ap-c">${mark((byW[w.id] || {})[s.id], s, w)}</td>`).join('')}<td class="ap-c">${n(t.present)}</td><td class="ap-c">${n(t.absent)}</td><td class="ap-c">${n(t.rate)}%</td><td class="ap-c">${n(t.pts)}</td></tr>`; }).join('')}
       </tbody></table></section>`
-    + ws.map(w => { const m = byW[w.id] || {}, c = { present: 0, absent: 0, excused: 0 }; list.forEach(s => { const a = m[s.id]; if (a && c[a.status] !== undefined) c[a.status]++; });
+    + ws.map(w => { const m = byW[w.id] || {}, c = { present: 0, absent: 0, excused: 0 }, wl = list.filter(s => !pre(s, w)); wl.forEach(s => { const a = m[s.id]; if (a && c[a.status] !== undefined) c[a.status]++; });
       return `<section class="ap-page">${head(`كشف حضور الأسبوع ${w.id}${w.title ? ' — ' + w.title : ''}`, `لقاء ${fmtDate(w.meeting_date)} · ${scope}`)}
-      <div class="ap-sum"><span>حاضر <b>${n(c.present)}</b></span><span>غائب <b>${n(c.absent)}</b></span><span>مستأذن <b>${n(c.excused)}</b></span><span>لم يُحضَّر <b>${n(list.length - c.present - c.absent - c.excused)}</b></span></div>
+      <div class="ap-sum"><span>حاضر <b>${n(c.present)}</b></span><span>غائب <b>${n(c.absent)}</b></span><span>مستأذن <b>${n(c.excused)}</b></span><span>لم يُحضَّر <b>${n(wl.length - c.present - c.absent - c.excused)}</b></span></div>
       <table class="ap-t"><thead><tr><th>م</th><th>الطالب</th><th>المدرسة</th><th class="ap-c">الحالة</th><th class="ap-c">وقت الحضور</th><th class="ap-c">الدرجة</th><th class="ap-c">الانصراف</th></tr></thead><tbody>
-      ${list.map((s, i) => { const a = m[s.id], pres = a && a.status === 'present';
+      ${wl.map((s, i) => { const a = m[s.id], pres = a && a.status === 'present';
         return `<tr><td class="ap-c">${n(i + 1)}</td><td><b>${h(s.full_name)}</b></td><td>${h(s.school || '')}</td><td class="ap-c">${a ? `<span class="${pres ? 'ap-p' : a.status === 'absent' ? 'ap-a' : 'ap-e'}">${ATT[a.status] || ''}</span>` : '<span class="ap-n">لم يُحضَّر</span>'}</td>
         <td class="ap-c">${pres && a.marked_at ? fmtTime(a.marked_at) + (a.early ? ' ⭐' : '') : ''}</td><td class="ap-c">${pres ? n(ptsOf(a)) : ''}</td><td class="ap-c">${pres && a.checkout_at ? fmtTime(a.checkout_at) + (a.leave_penalty ? ` (−${n(a.leave_penalty)})` : '') : ''}</td></tr>`; }).join('')}
       </tbody></table>
@@ -1061,7 +1071,7 @@ async function renderSchoolReport() {
       const pres = rows.reduce((a, r) => a + r.pr.presents, 0), abs = rows.reduce((a, r) => a + r.pr.absences, 0);
       const sub = rows.reduce((a, r) => a + r.pr.submitted, 0), ok = rows.reduce((a, r) => a + r.pr.approved, 0);
       const tot = rows.reduce((a, r) => a + r.pr.total, 0);
-      return { rows, pres, abs, sub, ok, expected: list.length * KINDS.length * dueN, avg: list.length ? tot / list.length : 0, flags: rows.filter(r => r.all.flag !== 'ok').length };
+      return { rows, pres, abs, sub, ok, expected: rows.reduce((a, r) => a + r.pr.due, 0) * KINDS.length, avg: list.length ? tot / list.length : 0, flags: rows.filter(r => r.all.flag !== 'ok').length };
     };
     const groups = {}; active.forEach(s => (groups[schoolKey(s)] = groups[schoolKey(s)] || []).push(s));
     const names = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length || a.localeCompare(b, 'ar'));
@@ -1110,7 +1120,7 @@ async function renderSchoolReport() {
     <div class="card"><h2>طلاب المدرسة</h2><div class="scroll"><table class="sr-table"><thead><tr><th>#</th><th>الطالب</th><th>الحضور</th><th>الغياب</th><th>الممارسات</th><th>غير منفّذة</th><th>النقاط</th><th>الحالة</th></tr></thead><tbody>
       ${rows.map((r, i) => `<tr class="click" data-go="#/student/${r.s.id}"><td class="num">${n(i + 1)}</td><td><b>${h(r.s.full_name)}</b><div class="hint">${h([r.s.grade, staffName(r.s.specialist_id)].filter(Boolean).join(' — '))}</div></td>
         <td class="num">${n(r.pr.presents)}</td><td class="num">${r.pr.absences ? `<b class="bad-t">${n(r.pr.absences)}</b>` : '0'}</td>
-        <td class="num">${n(r.pr.submitted)}<small class="hint"> / ${n(KINDS.length * dueN)}</small>${r.pr.approved ? `<div class="hint">مقبولة ${n(r.pr.approved)}</div>` : ''}</td>
+        <td class="num">${n(r.pr.submitted)}<small class="hint"> / ${n(KINDS.length * r.pr.due)}</small>${r.pr.approved ? `<div class="hint">مقبولة ${n(r.pr.approved)}</div>` : ''}</td>
         <td class="num">${r.pr.missing ? `<b class="bad-t">${n(r.pr.missing)}</b>` : '0'}</td><td class="num"><b>${n(r.pr.total)}</b></td><td><span class="chip ${r.all.flag}">${FLAG[r.all.flag]}</span></td></tr>`).join('')}
     </tbody></table></div></div>
     <div class="grid g2">
@@ -1128,16 +1138,18 @@ async function renderPeriodReport() {
     const range = d.weeks.filter(w => w.id >= PG.from && w.id <= PG.to);
     const active = d.list.filter(s => s.status === 'active'); const ids = new Set(active.map(s => s.id));
     const subs = d.subs.filter(s => ids.has(s.student_id) && s.week_id >= PG.from && s.week_id <= PG.to);
+    const elig = w => active.filter(s => inWeek(s.id, w, d.ix.at.has(s.id + '|' + w.id) || KINDS.some(k => d.ix.sub.has(s.id + '|' + w.id + '|' + k.id))));
     const perWeek = range.map(w => {
-      const att = active.map(s => d.ix.at.get(s.id + '|' + w.id));
+      const act = elig(w);
+      const att = act.map(s => d.ix.at.get(s.id + '|' + w.id));
       const present = att.filter(a => a === 'present').length, marked = att.filter(Boolean).length;
       const ws = subs.filter(s => s.week_id === w.id);
       const approved = ws.filter(s => s.status === 'approved');
-      const scoreSum = active.reduce((a, s) => a + (progress(s.id, [w], d.ix).total), 0);
-      return { w, present, marked, submitted: ws.filter(s => s.status !== 'rejected').length, approved: approved.length, avg: active.length ? scoreSum / active.length : 0 };
+      const scoreSum = act.reduce((a, s) => a + (progress(s.id, [w], d.ix).total), 0);
+      return { w, n: act.length, present, marked, submitted: ws.filter(s => s.status !== 'rejected').length, approved: approved.length, avg: act.length ? scoreSum / act.length : 0 };
     });
     const totPresent = perWeek.reduce((a, x) => a + x.present, 0), totMarked = perWeek.reduce((a, x) => a + x.marked, 0);
-    const expected = active.length * 3 * range.filter(started).length;
+    const expected = perWeek.filter(x => started(x.w)).reduce((a, x) => a + x.n * 3, 0);
     const submitted = subs.filter(s => s.status !== 'rejected').length, approved = subs.filter(s => s.status === 'approved').length;
     const ranked = active.map(s => ({ s, pr: progress(s.id, range, d.ix) })).sort((a, b) => b.pr.total - a.pr.total);
     const allFlags = active.map(s => ({ s, pr: progress(s.id, d.weeks, d.ix) })).filter(r => r.pr.flag !== 'ok');
@@ -1162,7 +1174,7 @@ async function renderPeriodReport() {
     </div>
     <div class="grid g2">
       <div class="card"><h2>نسبة الحضور لكل أسبوع</h2><div class="bars">${perWeek.map(x => `<div class="bar-row"><span>الأسبوع ${x.w.id}</span><span class="meter"><i style="width:${pct(x.present, x.marked)}%"></i></span><b>${x.marked ? pct(x.present, x.marked) + '٪' : '—'}</b></div>`).join('')}</div></div>
-      <div class="card"><h2>تنفيذ الممارسات لكل أسبوع</h2><div class="bars">${perWeek.map(x => `<div class="bar-row"><span>الأسبوع ${x.w.id}</span><span class="meter"><i class="gold" style="width:${pct(x.submitted, active.length * 3)}%"></i></span><b>${pct(x.submitted, active.length * 3)}٪</b></div>`).join('')}</div></div>
+      <div class="card"><h2>تنفيذ الممارسات لكل أسبوع</h2><div class="bars">${perWeek.map(x => `<div class="bar-row"><span>الأسبوع ${x.w.id}</span><span class="meter"><i class="gold" style="width:${pct(x.submitted, x.n * 3)}%"></i></span><b>${pct(x.submitted, x.n * 3)}٪</b></div>`).join('')}</div></div>
     </div>
     <div class="card"><h2>ملخص الأسابيع</h2><div class="scroll"><table><thead><tr><th>الأسبوع</th><th>الموضوع</th><th>الحضور</th><th>ممارسات منفّذة</th><th>مقبولة</th><th>متوسط الدرجة</th></tr></thead><tbody>
       ${perWeek.map(x => `<tr><td>${x.w.id}</td><td>${h(x.w.title)}<div class="hint">${fmtDate(x.w.meeting_date)}</div></td><td>${n(x.present)}/${n(x.marked)}</td><td>${n(x.submitted)}</td><td>${n(x.approved)}</td><td class="num">${n(x.avg)} من ${WEEK_MAX}</td></tr>`).join('')}
@@ -1194,7 +1206,8 @@ async function renderWeeklyReport() {
       q(sb.from('media_posts').select('*').eq('week_id', w.id).order('posted_on')).catch(() => []),
       q(sb.from('attendance_sheets').select('id').eq('week_id', w.id)).catch(() => [])
     ]);
-    const list = scoped(students).filter(s => s.status === 'active'), ids = new Set(list.map(s => s.id)), N = list.length;
+    const recs = new Set([...att.map(a => a.student_id), ...subs.map(x => x.student_id)]);
+    const list = scoped(students).filter(s => s.status === 'active' && inWeek(s.id, w, recs.has(s.id))), ids = new Set(list.map(s => s.id)), N = list.length;
     const A = new Map(att.filter(a => ids.has(a.student_id)).map(a => [a.student_id, a]));
     const Sx = new Map(subs.filter(x => ids.has(x.student_id)).map(x => [x.student_id + '|' + x.kind, x]));
     const by = st => list.filter(s => (A.get(s.id) || {}).status === st);
@@ -1386,19 +1399,19 @@ async function renderUsers() {
         <select data-act-change="u-st" style="width:auto"><option value="all" ${PG.st === 'all' ? 'selected' : ''}>كل الحالات</option><option value="active" ${PG.st === 'active' ? 'selected' : ''}>المفعّلون</option><option value="excluded" ${PG.st === 'excluded' ? 'selected' : ''}>${PG.tab === 'student' ? 'المستبعدون' : 'الموقوفون'}</option></select>
         <select data-act-change="u-sort" style="width:auto"><option value="name" ${PG.sort === 'name' ? 'selected' : ''}>ترتيب بالاسم</option><option value="recent" ${PG.sort === 'recent' ? 'selected' : ''}>الأحدث دخولًا</option><option value="oldest" ${PG.sort === 'oldest' ? 'selected' : ''}>الأقدم دخولًا أولًا</option></select>
         <input type="search" id="u-q" placeholder="ابحث بالاسم أو الهوية" value="${h(PG.term)}" style="max-width:220px"></div>
-      <div class="scroll"><table><thead><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th>${PG.tab === 'student' ? '<th>المدرسة</th><th>الأخصائي</th>' : ''}<th>الحالة</th><th>آخر دخول</th><th>كلمة المرور</th><th></th></tr></thead><tbody id="u-body"></tbody></table></div></div>`;
+      <div class="scroll"><table><thead><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th>${PG.tab === 'student' ? '<th>المدرسة</th><th>الأخصائي</th><th title="لا يُحتسب على الطالب حضور ولا ممارسات قبل هذا التاريخ">تاريخ الانضمام</th>' : ''}<th>الحالة</th><th>آخر دخول</th><th>كلمة المرور</th><th></th></tr></thead><tbody id="u-body"></tbody></table></div></div>`;
     const draw = () => {
       const t = PG.term.trim(), td = digits(t);
       const rows = all.filter(u => u.role === PG.tab && u.status !== 'pending' && (PG.st === 'all' || u.status === PG.st) && (!t || u.full_name.includes(t) || (td && (u.username || '').includes(td))));
       if (PG.sort !== 'name') { const tv = u => lastIn[u.id] ? Date.parse(lastIn[u.id]) : 0; rows.sort((a, b) => PG.sort === 'recent' ? tv(b) - tv(a) : tv(a) - tv(b)); }
       $('u-body').innerHTML = rows.length ? rows.map(u => `<tr><td><b>${h(u.full_name)}</b>${u.grade && u.role === 'student' ? `<div class="hint">${h(u.grade)}</div>` : ''}</td>
         <td dir="ltr" style="text-align:right">${h(u.username || '')}</td><td dir="ltr" style="text-align:right">${h(u.phone || '')}</td>
-        ${PG.tab === 'student' ? `<td class="u-school-cell"><select data-act-change="u-school" data-id="${u.id}" style="min-width:125px">${schoolOpts(u.school === OTHER ? null : u.school, all.map(x => x.school))}</select>${u.school === OTHER ? '<div class="hint warn-t">⚠ مسجّلة «أخرى» — اختر المدرسة أو اكتبها</div>' : ''}</td><td><select data-act-change="u-field" data-f="specialist_id" data-id="${u.id}">${specOpts(u.specialist_id)}</select></td>` : ''}
+        ${PG.tab === 'student' ? `<td class="u-school-cell"><select data-act-change="u-school" data-id="${u.id}" style="min-width:125px">${schoolOpts(u.school === OTHER ? null : u.school, all.map(x => x.school))}</select>${u.school === OTHER ? '<div class="hint warn-t">⚠ مسجّلة «أخرى» — اختر المدرسة أو اكتبها</div>' : ''}</td><td><select data-act-change="u-field" data-f="specialist_id" data-id="${u.id}">${specOpts(u.specialist_id)}</select></td><td><input type="date" data-act-change="u-join" data-id="${u.id}" value="${h(u.joined_on || '')}" aria-label="تاريخ انضمام ${h(u.full_name)}" style="width:150px"></td>` : ''}
         <td><select data-act-change="u-field" data-f="status" data-id="${u.id}" ${u.id === S.me.id ? 'disabled' : ''}><option value="active" ${u.status === 'active' ? 'selected' : ''}>مفعّل</option><option value="excluded" ${u.status === 'excluded' ? 'selected' : ''}>${u.role === 'student' ? 'مستبعد' : 'موقوف'}</option></select></td>
         <td style="white-space:nowrap">${lastLogin(lastIn[u.id])}</td>
         <td>${u.must_change_password ? '<span class="chip warn">افتراضية</span>' : '<span class="chip ok">غيّرها</span>'}</td>
         <td style="white-space:nowrap">${u.id === S.me.id ? '' : `<button class="btn ghost sm" data-act="u-reset" data-id="${u.id}">إعادة تعيين</button> <button class="btn no sm" data-act="u-delete" data-id="${u.id}">حذف</button>`}</td></tr>`).join('')
-        : `<tr><td colspan="9" class="empty">لا توجد حسابات.</td></tr>`;
+        : `<tr><td colspan="${PG.tab === 'student' ? 10 : 7}" class="empty">لا توجد حسابات.</td></tr>`;
     };
     draw();
     $('u-q').addEventListener('input', e => { PG.term = e.target.value; draw(); });
@@ -2025,7 +2038,7 @@ function drawPracticeReport(main) {
     const wks = PG.pw === 'all' ? startedW : weeks.filter(w => w.id === +PG.pw);
     const kinds = PG.pk === 'all' ? KINDS : KINDS.filter(k => k.id === PG.pk);
     const rows = list.map(s => {
-      const cells = wks.flatMap(w => kinds.map(k => ({ w, k, st: map.get(s.id + '|' + w.id + '|' + k.id) || 'none' })));
+      const cells = wks.filter(w => inWeek(s.id, w, KINDS.some(k => map.has(s.id + '|' + w.id + '|' + k.id)))).flatMap(w => kinds.map(k => ({ w, k, st: map.get(s.id + '|' + w.id + '|' + k.id) || 'none' })));
       const done = cells.filter(c => PST[c.st].done).length;
       return { s, cells, done, req: cells.length, missing: cells.filter(c => !PST[c.st].done) };
     });
@@ -2251,6 +2264,11 @@ document.addEventListener('change', e => {
   else if (a === 'rep-from') { PG.from = +el.value; if (PG.to < PG.from) PG.to = PG.from; renderReports(); }
   else if (a === 'rep-to') { PG.to = +el.value; if (PG.from > PG.to) PG.from = PG.to; renderReports(); }
   else if (a === 'nu-school') { const o = $('nu-school-o'); o.style.display = el.value === OTHER ? '' : 'none'; if (el.value === OTHER) o.focus(); }
+  else if (a === 'u-join') {
+    const id = el.dataset.id, v = el.value || null;
+    if (!v) { toast('اختر تاريخ الانضمام.', true); return; }
+    busy(el, async () => { await q(sb.from('profiles').update({ joined_on: v }).eq('id', id)); const u = PG.all && PG.all.find(x => x.id === id); if (u) u.joined_on = v; JOIN[id] = v; }, 'حُفظ تاريخ الانضمام، ولن يُحتسب على الطالب ما قبله.');
+  }
   else if (a === 'u-school') {
     const td = el.closest('td'), id = el.dataset.id;
     if (el.value === OTHER) {
