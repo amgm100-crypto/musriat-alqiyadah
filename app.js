@@ -158,13 +158,78 @@ function shell(active) {
   <header class="top"><div class="top-in">
     <a href="#/home" aria-label="الرئيسية"><img class="brand" src="assets/program-logo.png" alt="${h(C.PROGRAM_NAME)}"></a>
     <img class="assoc" src="assets/association-logo-light.png" alt="${h(C.ORG_NAME)}">
-    <div class="who"><div class="who-name"><b>${h(S.me.full_name)}</b><small>${ROLE[S.me.role]}</small></div>
+    <div class="who"><button class="bell" data-act="notif" aria-label="الإشعارات" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="bell-n" id="bell-n" hidden></span></button><div class="who-name"><b>${h(S.me.full_name)}</b><small>${ROLE[S.me.role]}</small></div>
       <button class="btn-out" data-act="logout">خروج</button></div>
   </div></header>
   ${NAV[S.me.role].length > 1 ? `<nav class="nav"><div class="nav-in">${links}</div></nav>` : ''}
   <main class="wrap" id="main"><p class="loading">جارٍ التحميل…</p></main>
   <footer class="foot"><img src="assets/association-logo.png" alt="${h(C.ORG_NAME)}"><img src="assets/supporter-logo.png" alt="مؤسسة العوهلي" class="sup"><img src="assets/center-logo.png" alt="مركز دراسات القيادة" class="sup" onerror="this.remove()"><span>${h(C.ORG_NAME)}<br>${h(C.SUPPORTER)}</span></footer>`;
+  closeNotif(); paintBell(); refreshBell();
+  if (!NOTIF.timer) { NOTIF.timer = setInterval(refreshBell, 60000); document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBell(); }); }
   return $('main');
+}
+
+/* ---------- الإشعارات ---------- */
+const NOTIF = { unread: 0, timer: null, list: [], compose: false };
+async function refreshBell() {
+  if (!sb || !S.me) return;
+  const { count, error } = await sb.from('notifications').select('id', { count: 'exact', head: true }).is('read_at', null);
+  if (error) return;
+  NOTIF.unread = count || 0; paintBell();
+}
+function paintBell() {
+  const b = $('bell-n'); if (!b) return;
+  b.hidden = !NOTIF.unread; b.textContent = NOTIF.unread > 99 ? '99+' : n(NOTIF.unread);
+  const btn = b.closest('.bell'); btn.classList.toggle('has', !!NOTIF.unread);
+  btn.setAttribute('aria-label', NOTIF.unread ? `الإشعارات: ${NOTIF.unread} غير مقروء` : 'الإشعارات');
+}
+function timeAgo(ts) {
+  const m = Math.round((Date.now() - Date.parse(ts)) / 6e4);
+  if (m < 1) return 'الآن';
+  if (m < 60) return m === 1 ? 'قبل دقيقة' : m === 2 ? 'قبل دقيقتين' : `قبل ${n(m)} ${m <= 10 ? 'دقائق' : 'دقيقة'}`;
+  const hh = Math.round(m / 60);
+  if (hh < 24) return hh === 1 ? 'قبل ساعة' : hh === 2 ? 'قبل ساعتين' : `قبل ${n(hh)} ${hh <= 10 ? 'ساعات' : 'ساعة'}`;
+  const d = Math.round(hh / 24);
+  if (d === 1) return 'أمس'; if (d === 2) return 'قبل يومين'; if (d <= 10) return `قبل ${n(d)} أيام`;
+  return fmtDate(new Date(ts).toLocaleDateString('en-CA', { timeZone: 'Asia/Riyadh' }));
+}
+function closeNotif() { const p = $('notif-panel'); if (p) p.remove(); const b = document.querySelector('.bell'); if (b) b.setAttribute('aria-expanded', 'false'); }
+function placeNotif() {
+  const p = $('notif-panel'), b = document.querySelector('.bell'); if (!p || !b) return;
+  const r = b.getBoundingClientRect();
+  p.style.top = Math.round(r.bottom + 10) + 'px';
+  p.style.left = Math.max(12, Math.round(Math.min(r.left, innerWidth - p.offsetWidth - 12))) + 'px';
+}
+async function openNotif(btn) {
+  if ($('notif-panel')) return closeNotif();
+  const p = document.createElement('div'); p.id = 'notif-panel'; p.className = 'notif-panel'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', 'الإشعارات');
+  p.innerHTML = '<div class="np-h"><b>الإشعارات</b></div><p class="np-empty">جارٍ التحميل…</p>';
+  document.body.appendChild(p); placeNotif(); btn.setAttribute('aria-expanded', 'true');
+  try {
+    NOTIF.list = await q(sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(50));
+    drawNotif();
+    if (NOTIF.list.some(x => !x.read_at) || NOTIF.unread) {
+      await q(sb.from('notifications').update({ read_at: new Date().toISOString() }).is('read_at', null));
+      NOTIF.unread = 0; paintBell();
+    }
+  } catch (e) { console.error(e); const pp = $('notif-panel'); if (pp) pp.innerHTML = `<p class="np-empty">${h(errMsg(e))}</p>`; }
+}
+function drawNotif() {
+  const p = $('notif-panel'); if (!p) return;
+  const role = S.me.role, canSend = role === 'admin' || role === 'specialist';
+  const aud = role === 'admin' ? `<option value="all">الجميع (الطلاب والأخصائيون)</option><option value="students">الطلاب فقط</option><option value="staff">الأخصائيون والمديرون فقط</option>` : `<option value="students">الطلاب</option>`;
+  p.innerHTML = `<div class="np-h"><b>الإشعارات</b><span class="grow"></span>
+      ${canSend ? `<button class="btn sm ${NOTIF.compose ? 'ghost' : 'gold'}" data-act="notif-compose">${NOTIF.compose ? 'إلغاء' : '✉️ إرسال إشعار'}</button>` : ''}
+      ${NOTIF.list.length ? '<button class="np-clear" data-act="notif-clear">مسح الكل</button>' : ''}</div>
+    ${NOTIF.compose ? `<div class="np-form">
+      <label class="field"><span>إلى</span><select id="np-aud">${aud}</select></label>
+      <label class="field"><span>العنوان*</span><input type="text" id="np-title" maxlength="90" placeholder="مثال: تذكير بلقاء الأحد"></label>
+      <label class="field"><span>النص</span><textarea id="np-body" rows="3" maxlength="600" placeholder="اكتب تفاصيل الإشعار (اختياري)"></textarea></label>
+      <button class="btn" data-act="notif-send">إرسال</button></div>` : ''}
+    ${NOTIF.list.length ? `<ul class="np-list">${NOTIF.list.map(x => `<li><button class="ni ${x.read_at ? '' : 'new'} ${x.link ? '' : 'nolink'}" data-act="notif-go" data-id="${x.id}">
+        <b>${h(x.title)}</b>${x.body ? `<span class="ni-b">${h(x.body)}</span>` : ''}<small>${h(timeAgo(x.created_at))}</small></button></li>`).join('')}</ul>`
+      : '<p class="np-empty">🔔 لا توجد إشعارات بعد.<br><small>ستصلك هنا تحديثات الحضور والممارسات والأسابيع الجديدة.</small></p>'}`;
+  placeNotif();
 }
 function fail(main, e) { console.error(e); main.innerHTML = `<div class="card empty">${h(errMsg(e))}<div class="actions" style="justify-content:center"><button class="btn ghost sm" data-act="reload">إعادة المحاولة</button></div></div>`; }
 
@@ -1937,7 +2002,30 @@ function drawPracticeReport(main) {
 
 /* ---------- الأحداث ---------- */
 const ACTIONS = {
-  logout: async () => { await sb.auth.signOut(); S.me = null; S.session = null; location.hash = '#/login'; route(); },
+  notif: b => openNotif(b),
+  'notif-compose': () => { NOTIF.compose = !NOTIF.compose; drawNotif(); if (NOTIF.compose) $('np-title').focus(); },
+  'notif-send': b => {
+    const title = val('np-title').trim(), body = val('np-body').trim(), aud = val('np-aud');
+    if (!title) { $('np-title').focus(); return toast('اكتب عنوان الإشعار.', true); }
+    busy(b, async () => {
+      const c = await q(sb.rpc('send_announcement', { p_title: title, p_body: body, p_audience: aud }));
+      NOTIF.compose = false;
+      NOTIF.list = await q(sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(50));
+      drawNotif(); refreshBell();
+      toast(`أُرسل الإشعار إلى ${n(c)} حساب.`);
+    });
+  },
+  'notif-clear': b => {
+    if (!confirm('مسح كل الإشعارات من قائمتك؟')) return;
+    busy(b, async () => { await q(sb.from('notifications').delete().eq('user_id', S.me.id)); NOTIF.list = []; NOTIF.unread = 0; drawNotif(); paintBell(); });
+  },
+  'notif-go': b => {
+    const x = NOTIF.list.find(y => String(y.id) === b.dataset.id); if (!x || !x.link) return;
+    closeNotif();
+    if (x.link.startsWith('#')) { if (location.hash === x.link) route(); else location.hash = x.link; }
+    else if (/^https?:\/\//.test(x.link)) window.open(x.link, '_blank', 'noopener');
+  },
+  logout: async () => { closeNotif(); await sb.auth.signOut(); S.me = null; S.session = null; location.hash = '#/login'; route(); },
   reload: () => { S.me = null; route(); },
   submit: submitPractice,
   'ph-rm': b => { const arr = PG.ph[b.dataset.key] || []; const ix = arr.findIndex(x => x.path === b.dataset.path); if (ix >= 0) arr.splice(ix, 1); const box = b.closest('.ph-item'); if (box) box.remove(); toast('ستُحذف الصورة عند الحفظ.'); },
@@ -2054,6 +2142,7 @@ const ACTIONS = {
 };
 document.addEventListener('click', e => {
   const nm = document.querySelector('.nav-more[open]'); if (nm && !e.target.closest('.nav-more')) nm.removeAttribute('open');
+  if ($('notif-panel') && !e.target.closest('#notif-panel,.bell')) closeNotif();
   const go = e.target.closest('[data-go]'); if (go && !e.target.closest('a,button')) { location.hash = go.dataset.go; return; }
   const b = e.target.closest('[data-act]'); if (!b || !ACTIONS[b.dataset.act]) return;
   e.preventDefault(); ACTIONS[b.dataset.act](b);
@@ -2139,6 +2228,8 @@ async function route() {
   }
 }
 window.addEventListener('hashchange', route);
+window.addEventListener('resize', placeNotif);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('notif-panel')) closeNotif(); });
 
 (async () => {
   if (!sb) return renderSetup();
