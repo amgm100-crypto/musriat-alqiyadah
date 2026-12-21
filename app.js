@@ -1207,7 +1207,7 @@ async function renderUsers() {
     const lastIn = {}; logins.forEach(r => { lastIn[r.id] = r.last_sign_in_at; });
     await loadStaff();
     const specs = S.staff.filter(s => s.role === 'specialist');
-    PG = { all, reload: renderUsers, tab: PG.tab || 'student', term: PG.term || '', sort: PG.sort || 'name', bulk: PG.bulk || null, preview: PG.preview || null, xlSpec: PG.xlSpec || null };
+    PG = { all, reload: renderUsers, tab: PG.tab || 'student', term: PG.term || '', sort: PG.sort || 'name', st: PG.st || 'all', bulk: PG.bulk || null, preview: PG.preview || null, xlSpec: PG.xlSpec || null };
     const specOpts = (cur, empty = 'بدون أخصائي') => `<option value="">${empty}</option>${specs.map(s => `<option value="${s.id}" ${s.id === cur ? 'selected' : ''}>${h(s.full_name)}</option>`).join('')}`;
     const cnt = r => all.filter(u => u.role === r && u.status !== 'pending').length;
     main.innerHTML = `
@@ -1240,12 +1240,13 @@ async function renderUsers() {
     ${PG.preview ? xlPreview(PG.preview) : ''}
     <div class="card"><div class="prac-h"><h2 style="flex:1">الحسابات</h2>
         <select data-act-change="u-tab" style="width:auto"><option value="student" ${PG.tab === 'student' ? 'selected' : ''}>المستفيدون</option><option value="specialist" ${PG.tab === 'specialist' ? 'selected' : ''}>الأخصائيون</option><option value="observer" ${PG.tab === 'observer' ? 'selected' : ''}>الشريك الاستشاري</option><option value="admin" ${PG.tab === 'admin' ? 'selected' : ''}>مديرو النظام</option></select>
+        <select data-act-change="u-st" style="width:auto"><option value="all" ${PG.st === 'all' ? 'selected' : ''}>كل الحالات</option><option value="active" ${PG.st === 'active' ? 'selected' : ''}>المفعّلون</option><option value="excluded" ${PG.st === 'excluded' ? 'selected' : ''}>${PG.tab === 'student' ? 'المستبعدون' : 'الموقوفون'}</option></select>
         <select data-act-change="u-sort" style="width:auto"><option value="name" ${PG.sort === 'name' ? 'selected' : ''}>ترتيب بالاسم</option><option value="recent" ${PG.sort === 'recent' ? 'selected' : ''}>الأحدث دخولًا</option><option value="oldest" ${PG.sort === 'oldest' ? 'selected' : ''}>الأقدم دخولًا أولًا</option></select>
         <input type="search" id="u-q" placeholder="ابحث بالاسم أو الهوية" value="${h(PG.term)}" style="max-width:220px"></div>
       <div class="scroll"><table><thead><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th>${PG.tab === 'student' ? '<th>المدرسة</th><th>الأخصائي</th>' : ''}<th>الحالة</th><th>آخر دخول</th><th>كلمة المرور</th><th></th></tr></thead><tbody id="u-body"></tbody></table></div></div>`;
     const draw = () => {
       const t = PG.term.trim(), td = digits(t);
-      const rows = all.filter(u => u.role === PG.tab && u.status !== 'pending' && (!t || u.full_name.includes(t) || (td && (u.username || '').includes(td))));
+      const rows = all.filter(u => u.role === PG.tab && u.status !== 'pending' && (PG.st === 'all' || u.status === PG.st) && (!t || u.full_name.includes(t) || (td && (u.username || '').includes(td))));
       if (PG.sort !== 'name') { const tv = u => lastIn[u.id] ? Date.parse(lastIn[u.id]) : 0; rows.sort((a, b) => PG.sort === 'recent' ? tv(b) - tv(a) : tv(a) - tv(b)); }
       $('u-body').innerHTML = rows.length ? rows.map(u => `<tr><td><b>${h(u.full_name)}</b>${u.grade && u.role === 'student' ? `<div class="hint">${h(u.grade)}</div>` : ''}</td>
         <td dir="ltr" style="text-align:right">${h(u.username || '')}</td><td dir="ltr" style="text-align:right">${h(u.phone || '')}</td>
@@ -2074,6 +2075,7 @@ document.addEventListener('change', e => {
   else if (a === 'media-week') { PG.mw = el.value; renderMedia(); }
   else if (a === 'post-week') { PG.pw = el.value; renderPosts(); }
   else if (a === 'nu-role') { $('nu-st').style.display = el.value === 'student' ? '' : 'none'; }
+  else if (a === 'u-st') { PG.st = el.value; PG.draw && PG.draw(); }
   else if (a === 'u-sort') { PG.sort = el.value; PG.draw && PG.draw(); }
   else if (a === 'u-tab') { PG.tab = el.value; PG.draw && PG.draw(); renderUsers(); }
   else if (a === 'sr-school') { PG.school = el.value; renderReports(); }
