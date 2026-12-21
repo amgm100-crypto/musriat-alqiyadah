@@ -813,6 +813,9 @@ function drawAttendance(main, weeks) {
   <div class="head"><div class="grow"><h1>التحضير الأسبوعي</h1><p>لقاء الاثنين ${fmtDate(w.meeting_date)} — ${h(w.title)}</p></div>
     <label>الأسبوع <select data-act-change="att-week">${weeks.map(x => `<option value="${x.id}" ${x.id === w.id ? 'selected' : ''}>الأسبوع ${x.id} — ${fmtDate(x.meeting_date)}</option>`).join('')}</select></label>
     ${S.me.role === 'specialist' ? scopeToggle() : ''}</div>
+  <div class="exp-bar"><span class="hint">كشوف الحضور لكل الأسابيع${S.me.role === 'specialist' && S.onlyMine ? ' (طلابك فقط)' : ''}:</span>
+    <button class="btn ghost sm" data-act="att-xlsx">⬇️ تصدير Excel</button>
+    <button class="btn gold sm" data-act="att-pdf">🖨️ طباعة / حفظ PDF</button></div>
   <div class="kpis">
     <div class="kpi"><b>${n(c.present)}</b><span>حاضر</span></div>
     <div class="kpi"><b>${n(c.absent)}</b><span>غائب</span></div>
@@ -854,6 +857,81 @@ function filterAttendance() {
   const c = $('att-q-count'); if (c) c.textContent = PG.q && PG.q.trim() ? `${n(shown)} من ${n(rows.length)}` : '';
 }
 const ATT_SEL = 'student_id,status,method,distance_m,marked_at,early,points,checkout_at,leave_penalty';
+
+/* ---------- تصدير كشوف الحضور لكل الأسابيع (Excel / PDF) ---------- */
+async function attExportData() {
+  const [weeks, students, att] = await Promise.all([loadWeeks(), loadStudents(), q(sb.from('attendance').select('week_id,' + ATT_SEL).range(0, 19999))]);
+  if (!S.staff || !S.staff.length) await loadStaff();
+  const byW = {}; att.forEach(a => { (byW[a.week_id] = byW[a.week_id] || {})[a.student_id] = a; });
+  const ws = weeks.filter(w => started(w) || byW[w.id]).sort((a, b) => a.id - b.id);
+  const has = new Set(att.map(a => a.student_id));
+  const list = scoped(students).filter(s => s.status === 'active' || has.has(s.id));
+  const ptsOf = a => a && a.status === 'present' ? Math.max(0, (a.points || 30) - (a.leave_penalty || 0)) : 0;
+  const tot = s => { const t = { present: 0, absent: 0, excused: 0, none: 0, pts: 0 };
+    ws.forEach(w => { const a = (byW[w.id] || {})[s.id]; if (a && t[a.status] !== undefined) t[a.status]++; else t.none++; t.pts += ptsOf(a); });
+    t.rate = ws.length ? Math.round(t.present / ws.length * 100) : 0; return t; };
+  const scope = S.me.role === 'specialist' && S.onlyMine ? 'طلاب ' + S.me.full_name : 'جميع الطلاب';
+  return { ws, list, byW, ptsOf, tot, scope };
+}
+const attMethod = a => !a ? '' : a.method === 'self' ? 'حضّر نفسه (الموقع)' : 'الأخصائي / المدير';
+async function exportAttXlsx(btn) {
+  await busy(btn, async () => {
+    if (!window.XLSX) throw new Error('تعذّر تحميل مكتبة Excel، أعد تحميل الصفحة وحاول مجددًا.');
+    const { ws, list, byW, ptsOf, tot } = await attExportData();
+    const wb = XLSX.utils.book_new(); wb.Workbook = { Views: [{ RTL: true }] };
+    const sum = [['م', 'الطالب', 'رقم الهوية', 'المدرسة', 'الصف', 'الأخصائي', ...ws.map(w => `الأسبوع ${w.id}`), 'حضور', 'غياب', 'مستأذن', 'لم يُحضَّر', 'نسبة الحضور', 'درجات الحضور']];
+    list.forEach((s, i) => { const t = tot(s);
+      sum.push([i + 1, s.full_name, s.username || '', s.school || '', s.grade || '', staffName(s.specialist_id), ...ws.map(w => { const a = (byW[w.id] || {})[s.id]; return a ? ATT[a.status] || a.status : '—'; }), t.present, t.absent, t.excused, t.none, t.rate + '%', t.pts]); });
+    const sh = XLSX.utils.aoa_to_sheet(sum);
+    sh['!cols'] = [{ wch: 5 }, { wch: 30 }, { wch: 13 }, { wch: 24 }, { wch: 10 }, { wch: 22 }, ...ws.map(() => ({ wch: 11 })), { wch: 7 }, { wch: 7 }, { wch: 8 }, { wch: 10 }, { wch: 11 }, { wch: 12 }];
+    XLSX.utils.book_append_sheet(wb, sh, 'ملخص كل الأسابيع');
+    ws.forEach(w => {
+      const m = byW[w.id] || {}, c = { present: 0, absent: 0, excused: 0 };
+      const rows = [['م', 'الطالب', 'رقم الهوية', 'المدرسة', 'الصف', 'الحالة', 'وقت الحضور', 'مبكر', 'الدرجة', 'وقت الانصراف', 'خصم الانصراف', 'طريقة التحضير']];
+      list.forEach((s, i) => { const a = m[s.id], pres = a && a.status === 'present'; if (a && c[a.status] !== undefined) c[a.status]++;
+        rows.push([i + 1, s.full_name, s.username || '', s.school || '', s.grade || '', a ? ATT[a.status] || a.status : 'لم يُحضَّر',
+          pres && a.marked_at ? fmtTime(a.marked_at) : '', pres && a.early ? 'نعم' : '', pres ? ptsOf(a) : '', pres && a.checkout_at ? fmtTime(a.checkout_at) : '', pres && a.leave_penalty ? -a.leave_penalty : '', attMethod(a)]); });
+      rows.push([], ['', `الأسبوع ${w.id} — ${w.title || ''} — ${fmtDate(w.meeting_date)}`], ['', `حاضر: ${c.present}`, `غائب: ${c.absent}`, `مستأذن: ${c.excused}`, `لم يُحضَّر: ${list.length - c.present - c.absent - c.excused}`]);
+      const x = XLSX.utils.aoa_to_sheet(rows);
+      x['!cols'] = [{ wch: 5 }, { wch: 30 }, { wch: 13 }, { wch: 24 }, { wch: 10 }, { wch: 11 }, { wch: 11 }, { wch: 6 }, { wch: 7 }, { wch: 12 }, { wch: 12 }, { wch: 20 }];
+      XLSX.utils.book_append_sheet(wb, x, `الأسبوع ${w.id}`);
+    });
+    XLSX.writeFile(wb, `كشوف-الحضور-${C.PROGRAM_NAME}-كل-الأسابيع.xlsx`.replace(/\s+/g, '-'));
+  }, 'تم تنزيل ملف Excel.');
+}
+async function printAttAll(btn) {
+  let html = '';
+  await busy(btn, async () => {
+    const { ws, list, byW, ptsOf, tot, scope } = await attExportData();
+    const mark = a => !a ? '<span class="ap-n">—</span>' : a.status === 'present' ? '<span class="ap-p">✓</span>' : a.status === 'absent' ? '<span class="ap-a">غ</span>' : '<span class="ap-e">م</span>';
+    const head = (t, sub) => `<div class="ap-head"><img src="assets/program-logo-color.png" alt=""><div class="grow"><h2>${h(t)}</h2><p>${h(sub)}</p></div><img src="assets/association-logo.png" alt=""></div>`;
+    const made = `${scope} · ${n(list.length)} طالب · صدر في ${fmtDate(todayStr())}`;
+    html = `<section class="ap-page ap-land">${head('كشوف الحضور — ملخص كل الأسابيع', made)}
+      <p class="ap-leg"><span class="ap-p">✓</span> حاضر · <span class="ap-a">غ</span> غائب · <span class="ap-e">م</span> مستأذن · <span class="ap-n">—</span> لم يُحضَّر</p>
+      <table class="ap-t"><thead><tr><th>م</th><th>الطالب</th><th>المدرسة</th>${ws.map(w => `<th class="ap-c">أ${w.id}</th>`).join('')}<th class="ap-c">حضور</th><th class="ap-c">غياب</th><th class="ap-c">نسبة</th><th class="ap-c">الدرجات</th></tr></thead><tbody>
+      ${list.map((s, i) => { const t = tot(s); return `<tr><td class="ap-c">${n(i + 1)}</td><td><b>${h(s.full_name)}</b></td><td>${h(s.school || '')}</td>${ws.map(w => `<td class="ap-c">${mark((byW[w.id] || {})[s.id])}</td>`).join('')}<td class="ap-c">${n(t.present)}</td><td class="ap-c">${n(t.absent)}</td><td class="ap-c">${n(t.rate)}%</td><td class="ap-c">${n(t.pts)}</td></tr>`; }).join('')}
+      </tbody></table></section>`
+    + ws.map(w => { const m = byW[w.id] || {}, c = { present: 0, absent: 0, excused: 0 }; list.forEach(s => { const a = m[s.id]; if (a && c[a.status] !== undefined) c[a.status]++; });
+      return `<section class="ap-page">${head(`كشف حضور الأسبوع ${w.id}${w.title ? ' — ' + w.title : ''}`, `لقاء ${fmtDate(w.meeting_date)} · ${scope}`)}
+      <div class="ap-sum"><span>حاضر <b>${n(c.present)}</b></span><span>غائب <b>${n(c.absent)}</b></span><span>مستأذن <b>${n(c.excused)}</b></span><span>لم يُحضَّر <b>${n(list.length - c.present - c.absent - c.excused)}</b></span></div>
+      <table class="ap-t"><thead><tr><th>م</th><th>الطالب</th><th>المدرسة</th><th class="ap-c">الحالة</th><th class="ap-c">وقت الحضور</th><th class="ap-c">الدرجة</th><th class="ap-c">الانصراف</th></tr></thead><tbody>
+      ${list.map((s, i) => { const a = m[s.id], pres = a && a.status === 'present';
+        return `<tr><td class="ap-c">${n(i + 1)}</td><td><b>${h(s.full_name)}</b></td><td>${h(s.school || '')}</td><td class="ap-c">${a ? `<span class="${pres ? 'ap-p' : a.status === 'absent' ? 'ap-a' : 'ap-e'}">${ATT[a.status] || ''}</span>` : '<span class="ap-n">لم يُحضَّر</span>'}</td>
+        <td class="ap-c">${pres && a.marked_at ? fmtTime(a.marked_at) + (a.early ? ' ⭐' : '') : ''}</td><td class="ap-c">${pres ? n(ptsOf(a)) : ''}</td><td class="ap-c">${pres && a.checkout_at ? fmtTime(a.checkout_at) + (a.leave_penalty ? ` (−${n(a.leave_penalty)})` : '') : ''}</td></tr>`; }).join('')}
+      </tbody></table>
+      <div class="ap-sign"><span>اسم الأخصائي: ............................................</span><span>التوقيع: ............................</span></div></section>`; }).join('');
+  });
+  if (!html) return;
+  let box = $('att-print'); if (box) box.remove();
+  box = document.createElement('div'); box.id = 'att-print'; box.dir = 'rtl'; box.innerHTML = html; document.body.appendChild(box);
+  document.body.classList.add('att-printing');
+  const imgs = [...box.querySelectorAll('img')];
+  await Promise.all(imgs.map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 5000); })));
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  const done = () => { document.body.classList.remove('att-printing'); const b = $('att-print'); if (b) b.remove(); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  window.print();
+}
 async function markAttendance(btn) {
   const sid = btn.dataset.sid, st = btn.dataset.st;
   if (PG.att[sid] === st) return;
@@ -2060,6 +2138,8 @@ const ACTIONS = {
   checkout: checkoutSelected,
   'co-clear': b => busy(b, async () => { await q(sb.rpc('admin_clear_checkout', { p_week: PG.w.id, p_student: b.dataset.sid })); await PG.reload(); }, 'أُلغي الانصراف.'),
   'att-all': markAllPresent,
+  'att-xlsx': exportAttXlsx,
+  'att-pdf': printAttAll,
   'sheet-up': uploadSheet,
   csv: () => PG.csv && PG.csv(),
   'rep-tab': b => { S.repTab = b.dataset.t; renderReports(); },

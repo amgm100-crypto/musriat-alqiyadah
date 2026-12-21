@@ -626,3 +626,31 @@ details.spec>summary b{flex:1}
 .ni-b{font-size:.87rem;color:var(--ink);white-space:pre-line;line-height:1.6}
 .ni small{font-size:.75rem;color:var(--muted)}
 .np-empty{text-align:center;color:var(--muted);padding:34px 18px;margin:0;line-height:1.9}
+
+/* ---------- تصدير كشوف الحضور ---------- */
+.exp-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-4px 0 14px}
+#att-print{display:none}
+@page aland{size:A4 landscape;margin:8mm}
+@media print{
+  body.att-printing > *:not(#att-print){display:none!important}
+  body.att-printing #att-print{display:block;color:#16203A;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .ap-page{break-after:page}
+  .ap-page:last-child{break-after:auto}
+  .ap-land{page:aland}
+}
+.ap-head{display:flex;align-items:center;gap:14px;border-bottom:3px solid var(--gold);padding-bottom:8px;margin-bottom:10px}
+.ap-head img{height:44px;width:auto}
+.ap-head h2{margin:0;font-size:14pt;color:var(--navy)}
+.ap-head p{margin:3px 0 0;font-size:9.5pt;color:#4A5370}
+.ap-leg{font-size:9pt;margin:0 0 6px;color:#4A5370}
+.ap-sum{display:flex;gap:18px;font-size:10pt;margin:0 0 8px}
+.ap-t{width:100%;border-collapse:collapse;font-size:9pt;line-height:1.3}
+.ap-land .ap-t{font-size:8.5pt}
+.ap-t thead{display:table-header-group}
+.ap-t th{background:var(--navy);color:#fff;padding:4px 6px;font-weight:700;text-align:start}
+.ap-t td{border:1px solid #DDD7C8;padding:1.5px 6px}
+.ap-t tbody tr:nth-child(even) td{background:#F7F5EF}
+.ap-t tr{break-inside:avoid}
+.ap-t th.ap-c,.ap-c{text-align:center}
+.ap-p{color:#1D7A4E;font-weight:700}.ap-a{color:#C62828;font-weight:700}.ap-e{color:#8A5E0C;font-weight:700}.ap-n{color:#8A90A2}
+.ap-sign{display:flex;justify-content:space-between;gap:20px;margin-top:16px;font-size:10.5pt}
