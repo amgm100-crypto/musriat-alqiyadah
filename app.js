@@ -1203,10 +1203,11 @@ function xlPreview(rows) {
 async function renderUsers() {
   const main = shell('users');
   try {
-    const all = await q(sb.from('profiles').select('*').order('full_name'));
+    const [all, logins] = await Promise.all([q(sb.from('profiles').select('*').order('full_name')), sb.rpc('admin_last_logins').then(r => r.data || [], () => [])]);
+    const lastIn = {}; logins.forEach(r => { lastIn[r.id] = r.last_sign_in_at; });
     await loadStaff();
     const specs = S.staff.filter(s => s.role === 'specialist');
-    PG = { all, reload: renderUsers, tab: PG.tab || 'student', term: PG.term || '', bulk: PG.bulk || null, preview: PG.preview || null, xlSpec: PG.xlSpec || null };
+    PG = { all, reload: renderUsers, tab: PG.tab || 'student', term: PG.term || '', sort: PG.sort || 'name', bulk: PG.bulk || null, preview: PG.preview || null, xlSpec: PG.xlSpec || null };
     const specOpts = (cur, empty = 'بدون أخصائي') => `<option value="">${empty}</option>${specs.map(s => `<option value="${s.id}" ${s.id === cur ? 'selected' : ''}>${h(s.full_name)}</option>`).join('')}`;
     const cnt = r => all.filter(u => u.role === r && u.status !== 'pending').length;
     main.innerHTML = `
@@ -1239,23 +1240,34 @@ async function renderUsers() {
     ${PG.preview ? xlPreview(PG.preview) : ''}
     <div class="card"><div class="prac-h"><h2 style="flex:1">الحسابات</h2>
         <select data-act-change="u-tab" style="width:auto"><option value="student" ${PG.tab === 'student' ? 'selected' : ''}>المستفيدون</option><option value="specialist" ${PG.tab === 'specialist' ? 'selected' : ''}>الأخصائيون</option><option value="observer" ${PG.tab === 'observer' ? 'selected' : ''}>الشريك الاستشاري</option><option value="admin" ${PG.tab === 'admin' ? 'selected' : ''}>مديرو النظام</option></select>
+        <select data-act-change="u-sort" style="width:auto"><option value="name" ${PG.sort === 'name' ? 'selected' : ''}>ترتيب بالاسم</option><option value="recent" ${PG.sort === 'recent' ? 'selected' : ''}>الأحدث دخولًا</option><option value="oldest" ${PG.sort === 'oldest' ? 'selected' : ''}>الأقدم دخولًا أولًا</option></select>
         <input type="search" id="u-q" placeholder="ابحث بالاسم أو الهوية" value="${h(PG.term)}" style="max-width:220px"></div>
-      <div class="scroll"><table><thead><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th>${PG.tab === 'student' ? '<th>المدرسة</th><th>الأخصائي</th>' : ''}<th>الحالة</th><th>كلمة المرور</th><th></th></tr></thead><tbody id="u-body"></tbody></table></div></div>`;
+      <div class="scroll"><table><thead><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th>${PG.tab === 'student' ? '<th>المدرسة</th><th>الأخصائي</th>' : ''}<th>الحالة</th><th>آخر دخول</th><th>كلمة المرور</th><th></th></tr></thead><tbody id="u-body"></tbody></table></div></div>`;
     const draw = () => {
       const t = PG.term.trim(), td = digits(t);
       const rows = all.filter(u => u.role === PG.tab && u.status !== 'pending' && (!t || u.full_name.includes(t) || (td && (u.username || '').includes(td))));
+      if (PG.sort !== 'name') { const tv = u => lastIn[u.id] ? Date.parse(lastIn[u.id]) : 0; rows.sort((a, b) => PG.sort === 'recent' ? tv(b) - tv(a) : tv(a) - tv(b)); }
       $('u-body').innerHTML = rows.length ? rows.map(u => `<tr><td><b>${h(u.full_name)}</b>${u.grade && u.role === 'student' ? `<div class="hint">${h(u.grade)}</div>` : ''}</td>
         <td dir="ltr" style="text-align:right">${h(u.username || '')}</td><td dir="ltr" style="text-align:right">${h(u.phone || '')}</td>
         ${PG.tab === 'student' ? `<td class="u-school-cell"><select data-act-change="u-school" data-id="${u.id}" style="min-width:125px">${schoolOpts(u.school === OTHER ? null : u.school, all.map(x => x.school))}</select>${u.school === OTHER ? '<div class="hint warn-t">⚠ مسجّلة «أخرى» — اختر المدرسة أو اكتبها</div>' : ''}</td><td><select data-act-change="u-field" data-f="specialist_id" data-id="${u.id}">${specOpts(u.specialist_id)}</select></td>` : ''}
         <td><select data-act-change="u-field" data-f="status" data-id="${u.id}" ${u.id === S.me.id ? 'disabled' : ''}><option value="active" ${u.status === 'active' ? 'selected' : ''}>مفعّل</option><option value="excluded" ${u.status === 'excluded' ? 'selected' : ''}>${u.role === 'student' ? 'مستبعد' : 'موقوف'}</option></select></td>
+        <td style="white-space:nowrap">${lastLogin(lastIn[u.id])}</td>
         <td>${u.must_change_password ? '<span class="chip warn">افتراضية</span>' : '<span class="chip ok">غيّرها</span>'}</td>
         <td style="white-space:nowrap">${u.id === S.me.id ? '' : `<button class="btn ghost sm" data-act="u-reset" data-id="${u.id}">إعادة تعيين</button> <button class="btn no sm" data-act="u-delete" data-id="${u.id}">حذف</button>`}</td></tr>`).join('')
-        : `<tr><td colspan="8" class="empty">لا توجد حسابات.</td></tr>`;
+        : `<tr><td colspan="9" class="empty">لا توجد حسابات.</td></tr>`;
     };
     draw();
     $('u-q').addEventListener('input', e => { PG.term = e.target.value; draw(); });
     PG.draw = draw;
   } catch (e) { fail(main, e); }
+}
+function lastLogin(ts) {
+  if (!ts) return '<span class="chip warn">لم يدخل بعد</span>';
+  const d = new Date(ts), ymd = x => x.toLocaleDateString('en-CA', { timeZone: 'Asia/Riyadh' });
+  const days = Math.round((Date.parse(ymd(new Date())) - Date.parse(ymd(d))) / 864e5);
+  const full = `${fmtDate(ymd(d))} — ${fmtTime(ts)}`;
+  const rel = days <= 0 ? `اليوم ${fmtTime(ts)}` : days === 1 ? `أمس ${fmtTime(ts)}` : days === 2 ? 'قبل يومين' : days <= 10 ? `قبل ${n(days)} أيام` : fmtDate(ymd(d));
+  return `<span title="${h(full)}">${h(rel)}</span>${days > 1 && days <= 10 ? `<div class="hint">${h(fmtDate(ymd(d)))}</div>` : ''}`;
 }
 function saveSchool(el, id, v, redraw) {
   busy(el, async () => {
@@ -2062,6 +2074,7 @@ document.addEventListener('change', e => {
   else if (a === 'media-week') { PG.mw = el.value; renderMedia(); }
   else if (a === 'post-week') { PG.pw = el.value; renderPosts(); }
   else if (a === 'nu-role') { $('nu-st').style.display = el.value === 'student' ? '' : 'none'; }
+  else if (a === 'u-sort') { PG.sort = el.value; PG.draw && PG.draw(); }
   else if (a === 'u-tab') { PG.tab = el.value; PG.draw && PG.draw(); renderUsers(); }
   else if (a === 'sr-school') { PG.school = el.value; renderReports(); }
   else if (a === 'rep-from') { PG.from = +el.value; if (PG.to < PG.from) PG.to = PG.from; renderReports(); }
