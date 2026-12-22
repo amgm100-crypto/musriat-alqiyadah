@@ -801,8 +801,7 @@ async function renderAttendance(arg) {
       q(sb.from('attendance').select('student_id,status,method,distance_m,marked_at,early,points,checkout_at,leave_penalty').eq('week_id', w.id)),
       q(sb.from('attendance_sheets').select('*').eq('week_id', w.id).order('created_at', { ascending: false }))
     ]);
-    const marked = new Set(att.map(a => a.student_id));
-    const list = scoped(students).filter(s => s.status === 'active' && inWeek(s.id, w, marked.has(s.id)));
+    const list = scoped(students).filter(s => s.status === 'active');
     PG = { w, list, att: Object.fromEntries(att.map(a => [a.student_id, a.status])), meth: Object.fromEntries(att.map(a => [a.student_id, a])), sheets, sel: new Set(), reload: () => renderAttendance(w.id) };
     drawAttendance(main, weeks);
   } catch (e) { fail(main, e); }
@@ -832,6 +831,9 @@ function drawAttendance(main, weeks) {
     <div class="kpi"><b>${n(out)}/${n(c.present)}</b><span>انصرفوا</span></div>
   </div>
   <div class="card"><div class="prac-h"><h2 style="flex:1">كشف الحضور</h2>${unmarked ? `<button class="btn gold sm" data-act="att-all">تسجيل غير المحضَّرين حاضرين</button>` : ''}</div>
+    <div class="att-mode"><label for="att-mode"><b>فترة الحضور عند التحضير</b></label>
+      <select id="att-mode" data-act-change="att-mode">${[['', 'تلقائي حسب وقت التحضير'], ['30', '⭐ حضور مبكر (30)'], ['20', 'فترة العصر (20)'], ['10', 'فترة المغرب (10)']].map(([v, t]) => `<option value="${v}" ${String(S.attMode || '') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <span class="hint">${S.attMode ? `كل طالب تسجّله «حاضر» الآن يُعطى ${n(S.attMode)} (${PTS[S.attMode]}).` : 'تُحسب من وقت ضغطك على «حاضر». التحضير لأسبوع سابق يُعطى 30 ما لم تختر فترة.'}</span></div>
     ${list.length ? `<div class="search-row"><input type="search" id="att-q" placeholder="🔍 ابحث باسم الطالب أو رقم هويته" value="${h(PG.q || '')}" autocomplete="off"><span class="hint" id="att-q-count"></span></div>` : ''}
     <p class="sub">درجة الحضور تُحسب تلقائيًا من وقت التحضير: <b>مبكر 30</b> · <b>العصر 20</b> · <b>المغرب 10</b>، ويمكن تعديلها من عمود «الدرجة». والانصراف قبل فترة المغرب يخصم 10، وقبل فترة العصر 20.</p>
     ${admin && c.present ? `<div class="checkout-bar"><label class="check"><input type="checkbox" data-act-change="sel-all" ${PG.sel.size && PG.sel.size === list.filter(s => att[s.id] === 'present').length ? 'checked' : ''}> تحديد كل الحاضرين</label>
@@ -841,7 +843,7 @@ function drawAttendance(main, weeks) {
     ${list.length ? `<div class="scroll"><table><thead><tr>${admin ? '<th style="width:40px"></th>' : ''}<th>الطالب</th><th>الحضور</th><th>الدرجة</th><th>الانصراف</th><th>الحالة</th></tr></thead><tbody>
     ${list.map(s => { const m = PG.meth[s.id] || {}, pres = att[s.id] === 'present';
       return `<tr data-sid="${s.id}">${admin ? `<td>${pres ? `<input type="checkbox" class="row-chk" data-act-change="sel" data-sid="${s.id}" ${PG.sel.has(s.id) ? 'checked' : ''} aria-label="تحديد ${h(s.full_name)}">` : ''}</td>` : ''}
-      <td><b>${h(s.full_name)}</b><div class="hint">${h(s.school || '')}${m.method === 'self' && pres ? ' · 📍 حضّر نفسه' : ''}</div></td>
+      <td><b>${h(s.full_name)}</b><div class="hint">${h(s.school || '')}${m.method === 'self' && pres ? ' · 📍 حضّر نفسه' : ''}</div>${!inWeek(s.id, w, att[s.id]) ? `<div class="hint warn-t" title="انضم بعد هذا الأسبوع، فلا يُحتسب عليه ما لم تحضّره">🆕 انضم ${s.joined_on ? fmtDate(s.joined_on) : 'لاحقًا'}</div>` : ''}</td>
       <td>${pres && m.marked_at ? `<span class="time">${fmtTime(m.marked_at)}</span>${m.early ? ' ' + EARLY : ''}` : '<span class="hint">—</span>'}</td>
       <td>${pres ? ptsSel(s) : '<span class="hint">—</span>'}</td>
       <td>${pres && m.checkout_at ? `<span class="time">${fmtTime(m.checkout_at)}</span>${m.leave_penalty ? ` <span class="chip bad" title="انصراف قبل نهاية اللقاء">−${n(m.leave_penalty)}</span>` : ''}${admin ? ` <button class="linkish" data-act="co-clear" data-sid="${s.id}" title="إلغاء الانصراف">✕</button>` : ''}` : '<span class="hint">—</span>'}</td>
@@ -942,16 +944,18 @@ async function printAttAll(btn) {
   window.addEventListener('afterprint', done);
   window.print();
 }
+/* فترة الحضور المختارة في التحضير اليدوي (فارغة = تلقائي من الوقت) */
+const modePts = st => st === 'present' && S.attMode ? { points: +S.attMode, early: +S.attMode === 30 } : { points: null };
 async function markAttendance(btn) {
   const sid = btn.dataset.sid, st = btn.dataset.st;
   if (PG.att[sid] === st) return;
   await busy(btn, async () => {
-    const r = await q(sb.from('attendance').upsert({ week_id: PG.w.id, student_id: sid, status: st, method: 'staff', distance_m: null, points: null, marked_by: S.me.id, marked_at: new Date().toISOString() }).select(ATT_SEL));
+    const r = await q(sb.from('attendance').upsert({ week_id: PG.w.id, student_id: sid, status: st, method: 'staff', distance_m: null, ...modePts(st), marked_by: S.me.id, marked_at: new Date().toISOString() }).select(ATT_SEL));
     PG.att[sid] = st; PG.meth[sid] = (r && r[0]) || { method: 'staff' }; PG.sel.delete(sid); drawAttendance($('main'), S.weeks);
   });
 }
 async function markAllPresent(btn) {
-  const rows = PG.list.filter(s => !PG.att[s.id]).map(s => ({ week_id: PG.w.id, student_id: s.id, status: 'present', method: 'staff', points: null, marked_by: S.me.id, marked_at: new Date().toISOString() }));
+  const rows = PG.list.filter(s => !PG.att[s.id]).map(s => ({ week_id: PG.w.id, student_id: s.id, status: 'present', method: 'staff', ...modePts('present'), marked_by: S.me.id, marked_at: new Date().toISOString() }));
   if (!rows.length) return;
   await busy(btn, async () => { const r = await q(sb.from('attendance').upsert(rows).select(ATT_SEL)); (r || []).forEach(x => { PG.att[x.student_id] = 'present'; PG.meth[x.student_id] = x; }); drawAttendance($('main'), S.weeks); }, 'سُجّل الحضور.');
 }
@@ -2253,6 +2257,7 @@ document.addEventListener('change', e => {
   else if (a === 'xl-file') { const f = el.files[0]; if (f) { PG.xlSpec = val('nu-bulk-spec') || null; readExcel(f).then(rows => { PG.preview = rows; PG.bulk = null; renderUsers().then(() => { const c = $('xl-prev'); if (c) c.scrollIntoView({ behavior: 'smooth' }); }); }).catch(e => { console.error(e); toast('تعذّرت قراءة الملف. تأكد أنه ملف Excel صحيح.', true); }); } }
   else if (a === 'sel') { el.checked ? PG.sel.add(el.dataset.sid) : PG.sel.delete(el.dataset.sid); PG.coTime = val('co-time'); drawAttendance($('main'), S.weeks); }
   else if (a === 'sel-all') { PG.coTime = val('co-time'); PG.sel = new Set(el.checked ? PG.list.filter(x => PG.att[x.id] === 'present' && matchName(x, PG.q)).map(x => x.id) : []); drawAttendance($('main'), S.weeks); }
+  else if (a === 'att-mode') { S.attMode = el.value ? +el.value : null; drawAttendance($('main'), S.weeks); }
   else if (a === 'att-pts') { const v = +el.value, sid = el.dataset.sid; busy(el, async () => { await q(sb.from('attendance').update({ points: v, early: v === 30 }).eq('week_id', PG.w.id).eq('student_id', sid)); Object.assign(PG.meth[sid], { points: v, early: v === 30 }); drawAttendance($('main'), S.weeks); }, 'عُدّلت درجة الحضور.'); }
   else if (a === 'media-week') { PG.mw = el.value; renderMedia(); }
   else if (a === 'post-week') { PG.pw = el.value; renderPosts(); }

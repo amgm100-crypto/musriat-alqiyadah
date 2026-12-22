@@ -657,3 +657,6 @@ details.spec>summary b{flex:1}
 
 .wk.pre{opacity:.55}
 .wk.pre .dots,.wk.pre .wk-score{visibility:hidden}
+
+.att-mode{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;background:var(--gold-soft);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:4px 0 12px}
+.att-mode select{width:auto;min-width:200px}
