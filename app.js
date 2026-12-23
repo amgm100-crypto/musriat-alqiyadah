@@ -463,7 +463,7 @@ async function studentDashboard(main, student, isSelf) {
       <a class="btn gold sm" href="${href(pw.w)}">ارفعها الآن</a></div>`).join('')}</div></div>`;
   main.innerHTML = `
   <div ${heroAttr(dayIdx())}><div class="grow"><h1>${isSelf ? 'أهلًا ' + h(student.full_name.split(' ')[0]) : h(student.full_name)}</h1>
-    <p>${[student.school, student.grade, student.specialist_id ? 'الأخصائي: ' + staffName(student.specialist_id) : ''].filter(Boolean).map(h).join(' — ')}</p></div>
+    <p>${[student.school, student.grade, student.specialist_id ? 'الأخصائي: ' + staffName(student.specialist_id) : '', student.joined_on ? 'انضم ' + fmtDate(student.joined_on) : ''].filter(Boolean).map(h).join(' — ')}</p></div>
     ${isSelf && open ? `<a class="btn gold" href="#/week/${cw.id}">ارفع ممارسات الأسبوع ${cw.id}</a>` : isSelf && todo.length ? `<a class="btn gold" href="${href(todo[0].pw.w)}">ارفع ممارساتك المتبقية</a>` : ''}
     ${!isSelf ? `<a class="btn ghost sm" href="#/students">كل الطلاب</a>` : ''}</div>
   ${isSelf ? pwBanner() : ''}
@@ -1385,6 +1385,7 @@ async function renderUsers() {
             <label class="field"><span>المدرسة</span><select id="nu-school" data-act-change="nu-school">${schoolOpts(null, all.map(u => u.school))}</select>
               <input type="text" id="nu-school-o" maxlength="80" placeholder="اكتب اسم المدرسة" style="margin-top:6px;display:none"></label>
             <label class="field"><span>الصف</span><select id="nu-grade">${C.GRADES.map(x => `<option>${h(x)}</option>`).join('')}</select></label>
+            <label class="field"><span>تاريخ الانضمام</span><input type="date" id="nu-join" value="${todayStr()}"><small class="hint">لا يُحتسب عليه حضور ولا ممارسات قبله.</small></label>
             <label class="field" style="grid-column:1/-1"><span>الأخصائي</span><select id="nu-spec">${specOpts(null)}</select></label>
           </div>
           <div class="actions" style="margin-top:0"><button class="btn" data-act="u-create">إنشاء الحساب</button></div>
@@ -2181,6 +2182,7 @@ const ACTIONS = {
     busy(b, async () => {
       await q(sb.rpc('admin_create_user', { p_national_id: id, p_full_name: name, p_role: role, p_phone: phone || null,
         p_school: st ? school : null, p_grade: st ? val('nu-grade') : null, p_specialist: st ? (val('nu-spec') || null) : null }));
+      if (st && val('nu-join')) await q(sb.from('profiles').update({ joined_on: val('nu-join') }).eq('username', id).eq('role', 'student'));
       PG.bulk = null; await renderUsers();
     }, `أُنشئ الحساب. اسم الدخول ${id} وكلمة المرور 123456`);
   },
